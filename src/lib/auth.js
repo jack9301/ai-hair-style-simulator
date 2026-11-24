@@ -2,9 +2,9 @@ import { PrismaAdapter } from "@next-auth/prisma-adapter";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma } from "./prisma";
-import { sha256Hex } from "./security";
 import { assertSecureServerConfig } from "./secrets";
 import { hashPassword, needsRehash, normalizeEmail, verifyPassword } from "./password";
+import { SIGNUP_BONUS_CREDITS, UserService } from "./services/user";
 
 /**
  * Wrap an adapter so that a database failure during sign-in is logged with
@@ -33,7 +33,38 @@ function withLogging(adapter) {
   );
 }
 
-const adapter = withLogging(PrismaAdapter(prisma));
+/**
+ * Wrap the adapter's account creation so the welcome bonus is recorded in the
+ * credit ledger.
+ *
+ * The account is created with no credits, and the bonus is then applied
+ * through the one function that is allowed to move a balance — so the ledger
+ * and the balance can never disagree about how the account started.
+ */
+function withSignupBonus(adapter) {
+  return {
+    ...adapter,
+    async createUser(data) {
+      const user = await adapter.createUser({ ...data, credits: 0 });
+      try {
+        await UserService.applyCreditChange(user.id, {
+          amount: SIGNUP_BONUS_CREDITS,
+          type: "bonus",
+          note: "Welcome bonus",
+          reference: `signup:${user.id}`,
+        });
+      } catch (err) {
+        // The account exists and works. A missing bonus must not block the
+        // sign-in, so the failure is logged and the user carries on with no
+        // starting credits.
+        console.error("[auth] Could not record the signup bonus:", err);
+      }
+      return user;
+    },
+  };
+}
+
+const adapter = withSignupBonus(withLogging(PrismaAdapter(prisma)));
 
 /**
  * A hash of a value nobody knows, used to spend the same amount of time when
@@ -51,6 +82,24 @@ function getDummyHash() {
   return dummyHashPromise;
 }
 
+/**
+ * Thrown when a session no longer matches the account it belongs to.
+ *
+ * The account's `sessionVersion` is bumped to end every session at once —
+ * "sign out everywhere", or a password change. A cookie issued before the
+ * bump carries the old version, and the two no longer match.
+ *
+ * It has to be a distinct class, because the surrounding `catch` treats a
+ * database that cannot be reached as "carry on with the token you have" — the
+ * wrong thing to do for a session that has been deliberately ended.
+ */
+class SessionInvalidatedError extends Error {
+  constructor(message = "Session invalidated") {
+    super(message);
+    this.name = "SessionInvalidatedError";
+  }
+}
+
 export const authOptions = {
   adapter,
   session: {
@@ -61,11 +110,10 @@ export const authOptions = {
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     }),
-    // The email provider and the API-key provider below are both
-    // CredentialsProvider, whose factory hardcodes the id "credentials" and
-    // parks this config in `options`. next-auth resolves the real id from
-    // `options.id` when it parses the provider list, so "email" here and
-    // "credentials" below end up as two distinct, routable providers.
+    // The email provider is a CredentialsProvider, whose factory hardcodes
+    // the id "credentials" and parks this config in `options`. next-auth
+    // resolves the real id from `options.id` when it parses the provider
+    // list, so "email" here ends up as a distinct, routable provider.
     CredentialsProvider({
       id: "email",
       name: "Email",
@@ -118,85 +166,8 @@ export const authOptions = {
           email: dbUser.email,
           image: dbUser.image || null,
           credits: dbUser.credits,
-          customApiKey: dbUser.customApiKey,
-          isApiKeyUser: false,
         };
       },
-    }),
-    CredentialsProvider({
-      id: "credentials",
-      name: "API Key",
-      credentials: {
-        apiKey: { label: "MiniMax API Key", type: "password" },
-      },
-      async authorize(credentials) {
-        if (!credentials?.apiKey) {
-          throw new Error("API Key is required");
-        }
-        const apiKey = String(credentials.apiKey).trim();
-        if (apiKey.length < 8 || apiKey.length > 256) {
-          throw new Error("Invalid API key format");
-        }
-
-        // The account identity is derived from a hash of the FULL key.
-        //
-        // This used to be `apikey_${apiKey.slice(-8)}@muapi.local`, which meant
-        // anyone who knew only the last few characters of somebody else's key
-        // matched that account by email and was handed its stored key and
-        // credits. A hash of the whole key cannot be collided by a suffix.
-        const identityEmail = `apikey_${sha256Hex(apiKey)}@minimax.local`;
-
-        // The ONLY lookup that grants access to an existing account is an
-        // exact match on the key itself.
-        let dbUser = await prisma.user.findFirst({
-          where: { customApiKey: apiKey },
-        });
-
-        if (dbUser) {
-          // Migrate accounts created under the old suffix scheme onto the
-          // hash-derived identity, so the old scheme can never be reached again.
-          if (dbUser.email !== identityEmail) {
-            try {
-              dbUser = await prisma.user.update({
-                where: { id: dbUser.id },
-                data: { email: identityEmail },
-              });
-            } catch {
-              // Another account already owns this identity — keep the current
-              // email, the key match above is what authorises this login.
-            }
-          }
-        } else {
-          try {
-            dbUser = await prisma.user.create({
-              data: {
-                name: "API Key User",
-                email: identityEmail,
-                customApiKey: apiKey,
-                credits: 0,
-              }
-            });
-          } catch (err) {
-            // P2002 = unique constraint. The identity email is taken by an
-            // account whose key was later changed (see /api/user/apikey), so
-            // this key has been revoked — it is not a valid login.
-            if (err?.code === "P2002") {
-              throw new Error("This API key is no longer valid");
-            }
-            throw err;
-          }
-        }
-
-        return {
-          id: dbUser.id,
-          name: dbUser.name,
-          email: dbUser.email,
-          image: dbUser.image || null,
-          credits: dbUser.credits,
-          customApiKey: dbUser.customApiKey || apiKey,
-          isApiKeyUser: true,
-        };
-      }
     }),
   ],
   callbacks: {
@@ -210,27 +181,54 @@ export const authOptions = {
       if (user) {
         token.id = user.id;
         token.credits = user.credits;
-        token.customApiKey = user.customApiKey;
-        token.isApiKeyUser = user.isApiKeyUser || false;
       }
       if (trigger === "update" && session) {
-        if (session.customApiKey !== undefined) token.customApiKey = session.customApiKey;
         if (session.credits !== undefined) token.credits = session.credits;
+        if (session.theme !== undefined) token.theme = session.theme;
       }
       const userId = token.id || token.sub;
       if (userId) {
         token.id = userId;
         try {
+          // The account row is re-read on every request. That is what makes a
+          // renamed profile, a new theme or a new balance appear in the
+          // session straight away rather than at the next sign-in — and it is
+          // also where an invalidated session is caught.
           const dbUser = await prisma.user.findUnique({
             where: { id: userId },
-            select: { credits: true, customApiKey: true }
+            select: {
+              credits: true,
+              name: true,
+              theme: true,
+              preferredStyle: true,
+              preferredColor: true,
+              preferredOptions: true,
+              sessionVersion: true,
+            },
           });
           if (dbUser) {
+            if (
+              token.sessionVersion !== undefined &&
+              Number(dbUser.sessionVersion) !== Number(token.sessionVersion)
+            ) {
+              throw new SessionInvalidatedError();
+            }
+            token.sessionVersion = dbUser.sessionVersion;
             token.credits = dbUser.credits;
-            token.customApiKey = dbUser.customApiKey;
+            token.name = dbUser.name;
+            token.theme = dbUser.theme;
+            token.preferredStyle = dbUser.preferredStyle;
+            token.preferredColor = dbUser.preferredColor;
+            token.preferredOptions = dbUser.preferredOptions;
           }
         } catch (err) {
-          console.warn("[auth] Could not refresh credits from the database:", err?.message);
+          if (err instanceof SessionInvalidatedError) throw err;
+          // The database could not be read. That is a transient failure, not
+          // a reason to end somebody's session.
+          console.warn(
+            "[auth] Could not refresh the session from the database:",
+            err?.message
+          );
         }
       }
       return token;
@@ -239,8 +237,11 @@ export const authOptions = {
       if (session.user && token) {
         session.user.id = token.id || token.sub;
         session.user.credits = token.credits;
-        session.user.customApiKey = token.customApiKey;
-        session.user.isApiKeyUser = Boolean(token.customApiKey);
+        session.user.name = token.name ?? session.user.name;
+        session.user.theme = token.theme ?? null;
+        session.user.preferredStyle = token.preferredStyle ?? null;
+        session.user.preferredColor = token.preferredColor ?? null;
+        session.user.preferredOptions = token.preferredOptions ?? null;
       }
       return session;
     },

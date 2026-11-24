@@ -1,8 +1,11 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool } from "pg";
-import { stripSslMode } from "./db-url";
-import { describeDatabase } from "./db-diagnostics";
+// The extension is written out on purpose: this module is imported by the
+// maintenance scripts in `scripts/`, which Node runs as plain ESM, and Node
+// will not resolve an extensionless specifier.
+import { stripSslMode } from "./db-url.js";
+import { describeDatabase } from "./db-diagnostics.js";
 
 const globalForPrisma = globalThis;
 
@@ -52,8 +55,24 @@ const pool = new Pool({
   // hold more than one connection — a pool of 1 would serialise every query
   // behind the last one. The connection string points at Supabase's transaction
   // pooler, which multiplexes these over a single Postgres backend.
-  max: 10,
-  idleTimeoutMillis: 10_000,
+  //
+  // The dashboard reads what it needs in one round of concurrent queries
+  // rather than one after another, because every query in a chain pays the
+  // full round trip to the pooler on its own. Nine queries in one round cost
+  // one round trip; nine queries in a chain cost nine. The pool therefore has
+  // to be wide enough to hold a whole round at once.
+  max: 20,
+  // A connection is worth keeping. Throwing one away after ten idle seconds
+  // means the next request pays a fresh TCP handshake and TLS negotiation
+  // before it can ask anything — which, to a pooler on another continent, is
+  // most of a second of nothing.
+  idleTimeoutMillis: 60_000,
+  // How long a query may wait for a free connection before it gives up.
+  //
+  // Without this, a saturated pool waits for ever and the request hangs until
+  // the platform kills it. Failing with an error that says what happened is
+  // better than a request that never comes back.
+  connectionTimeoutMillis: 10_000,
 });
 
 const adapter = new PrismaPg(pool);
@@ -72,9 +91,31 @@ if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
  *
  * `password` is the one that is easy to forget: it was added to the schema
  * after the first version of the app, so a database that was set up before
- * that has everything else and is still missing it.
+ * that has everything else and is still missing it. The same goes for the
+ * account columns the dashboard added later.
  */
-const REQUIRED_USER_COLUMNS = ["email", "name", "credits", "password"];
+const REQUIRED_USER_COLUMNS = [
+  "email",
+  "name",
+  "credits",
+  "password",
+  "createdAt",
+  "theme",
+  "sessionVersion",
+  "preferredStyle",
+  "preferredColor",
+  "passwordChangedAt",
+];
+
+/**
+ * Tables the app cannot run without.
+ *
+ * The credit ledger is what the dashboard's history and charts are built
+ * from. A deployment whose schema predates it still signs in and still
+ * generates — the dashboard degrades to an empty history rather than a 500 —
+ * but the owner of the deployment needs to be told.
+ */
+const REQUIRED_TABLES = ["CreditTransaction"];
 
 let schemaProbe = null;
 
@@ -116,6 +157,21 @@ export function probeSchema() {
               "Run `npx prisma db push` against this database."
           );
           return { ok: false, reason: "missing_columns", missing };
+        }
+
+        const tables = await prisma.$queryRaw`
+          SELECT table_name FROM information_schema.tables
+          WHERE table_schema = 'public'
+        `;
+        const tableNames = tables.map((table) => table.table_name);
+        const missingTables = REQUIRED_TABLES.filter((name) => !tableNames.includes(name));
+
+        if (missingTables.length > 0) {
+          console.error(
+            `[prisma] schema check: the database is missing ${missingTables.join(", ")}. ` +
+              "Run `npx prisma db push` against this database."
+          );
+          return { ok: false, reason: "missing_tables", missing: missingTables };
         }
 
         console.log("[prisma] schema check: ok");

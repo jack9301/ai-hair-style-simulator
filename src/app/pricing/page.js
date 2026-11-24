@@ -6,13 +6,29 @@ import Footer from "@/components/Footer";
 import { FaCheck, FaInfoCircle } from "react-icons/fa";
 import axios from "axios";
 import toast, { Toaster } from "react-hot-toast";
+import config from "@/lib/config";
 
-const PLANS = [
-  { id: "basic", name: "Basic Pack", price: "$5", credits: 100, description: "Perfect for testing custom prompts and exploring styles." },
-  { id: "standard", name: "Standard Pack", price: "$10", credits: 250, description: "Ideal for regular creators wanting high resolution outputs." },
-  { id: "pro", name: "Professional Pack", price: "$20", credits: 600, description: "Designed for power users demanding batch exports and high speed.", popular: true },
-  { id: "business", name: "Business Pack", price: "$50", credits: 2000, description: "Maximum value pack for agency workflows and large volume generations." }
-];
+// The packs are read from the same place Stripe prices them from.
+//
+// This page used to carry its own list, and the two had drifted apart: the
+// page advertised 100 / 250 / 600 / 2000 credits while the checkout charged
+// for 1000 / 2000 / 4000 / 10000. A customer read the page and bought
+// something ten times bigger than they were told.
+const PACK_COPY = {
+  basic: "Perfect for testing custom prompts and exploring styles.",
+  standard: "Ideal for regular creators wanting high resolution outputs.",
+  pro: "Designed for power users demanding batch exports and high speed.",
+  business: "Maximum value pack for agency workflows and large volume generations.",
+};
+
+const PLANS = Object.values(config.stripe.plans).map((plan) => ({
+  id: plan.id,
+  name: plan.name,
+  price: `$${(plan.price / 100).toFixed(0)}`,
+  credits: plan.credits,
+  description: PACK_COPY[plan.id] || "A pack of credits for AI hairstyle generation.",
+  popular: plan.id === "pro",
+}));
 
 export default function Pricing() {
   const { data: session, status } = useSession();
@@ -28,7 +44,7 @@ export default function Pricing() {
     try {
       const { data } = await axios.post("/api/checkout", { planId });
       if (data.url) {
-        window.location.href = data.url;
+        window.location.assign(data.url);
       } else {
         throw new Error("No redirection URL returned");
       }

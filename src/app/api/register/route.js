@@ -2,13 +2,15 @@ import { NextResponse } from "next/server";
 import { prisma, probeSchema } from "@/lib/prisma";
 import { classifyError, failureFor } from "@/lib/auth-errors";
 import { hashPassword, normalizeEmail, validatePassword } from "@/lib/password";
+import {
+  applyCreditChange,
+  CREDIT_TYPES,
+  SIGNUP_BONUS_CREDITS,
+} from "@/lib/services/user";
 
 // Prisma + pg need Node APIs; pin the route to the Node runtime.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-/** Free credits a brand new account starts with. */
-const INITIAL_CREDITS = 10;
 
 export async function POST(req) {
   try {
@@ -59,13 +61,17 @@ export async function POST(req) {
 
     const passwordHash = await hashPassword(password);
 
+    let created;
     try {
-      await prisma.user.create({
+      created = await prisma.user.create({
         data: {
           email,
           password: passwordHash,
           name: email.split("@")[0].slice(0, 64),
-          credits: INITIAL_CREDITS,
+          // The balance starts empty and the welcome bonus is applied
+          // through the ledger below, so the two can never disagree.
+          credits: 0,
+          passwordChangedAt: new Date(),
         },
         select: { id: true },
       });
@@ -82,7 +88,32 @@ export async function POST(req) {
       throw err;
     }
 
-    return NextResponse.json({ success: true });
+    let bonusApplied = true;
+    try {
+      await applyCreditChange(created.id, {
+        amount: SIGNUP_BONUS_CREDITS,
+        type: CREDIT_TYPES.BONUS,
+        note: "Welcome bonus",
+        reference: `signup:${created.id}`,
+      });
+    } catch (err) {
+      // The account is real and usable. A missing bonus must not turn a
+      // successful registration into an error — but it must not be silent
+      // either: an account with no credits cannot generate anything, and
+      // the only other symptom would be a 402 the user cannot explain.
+      bonusApplied = false;
+      console.error("[REGISTER] could not record the signup bonus:", err);
+    }
+
+    return NextResponse.json(
+      bonusApplied
+        ? { success: true }
+        : {
+            success: true,
+            warning:
+              "Your account was created, but the welcome credits could not be applied. Please contact support.",
+          }
+    );
   } catch (error) {
     let kind = classifyError(error);
 

@@ -1,27 +1,34 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "../../../lib/auth";
+import { requireUser } from "../../../lib/require-user";
 import { prisma } from "../../../lib/prisma";
-import { UserService } from "../../../lib/services/user";
+import {
+  InsufficientCreditsError,
+  UserService,
+} from "../../../lib/services/user";
 import config from "../../../lib/config";
-import { generateHairstyleImage } from "../../../lib/minimax";
-import { looksLikePlaceholder } from "../../../lib/secrets";
+import { capabilities, GenerationError, isGenerationConfigured } from "../../../lib/ai";
+import { resolveAspectRatio } from "../../../lib/aspect-ratio";
 import {
   MAX_INPUT_IMAGE_LENGTH,
   MAX_PROMPT_LENGTH,
 } from "../../../lib/security";
+import {
+  validateSelection,
+  buildCharacterPrompt,
+  hairIdsFor,
+  PromptTooLongError,
+} from "../../../lib/character-prompt";
+import { isMissingSchemaError } from "../../../lib/schema-errors";
 
-// The provider answers in a single request, so this function stays open for
-// the whole generation — around 20-30 seconds in practice, longer when
-// MiniMax is busy. 60 seconds is the ceiling on the Hobby plan; declaring it
-// stops the platform falling back to a much shorter default.
+// This request creates the generation: the row, the prompt and the charge.
+// It does not ask the provider for anything.
+//
+// 60 seconds is the ceiling on the Hobby plan, and this project is on the
+// Hobby plan. That is why the picture is made in a request of its own — the
+// provider's own fixed cost was measured at about thirty-seven seconds, and
+// a whole generation at forty-five to fifty-two, which does not fit in the
+// same sixty seconds as the sign-in and the two database writes.
 export const maxDuration = 60;
-
-const FALLBACK_HAIRSTYLES = [
-  "https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=800", // blonde bob
-  "https://images.unsplash.com/photo-1534528741775-53994a69daeb?q=80&w=800", // long waves
-  "https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?q=80&w=800"  // short dark
-];
 
 /**
  * The reference image has to be a JPEG or PNG data: URL.
@@ -37,21 +44,18 @@ function isValidInputImage(value) {
   return /^data:image\/(jpeg|png);base64,/i.test(value);
 }
 
-/** Only http(s) or inline image URLs are ever stored or rendered. */
-function isSafeImageUrl(value) {
-  if (typeof value !== "string" || !value) return false;
-  return /^https:\/\//i.test(value) || /^data:image\//i.test(value);
-}
-
 export async function POST(req) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
+    const user = await requireUser();
+    if (!user?.id) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
-    const body = await req.json();
-    const { inputImage, gender, styleName, colorName, customPrompt } = body;
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return new NextResponse("Invalid request body", { status: 400 });
+    }
+    const { inputImage, gender, styleName, colorName, customPrompt, options, aspectRatio: requestedRatio } = body;
 
     if (!inputImage) {
       return new NextResponse("Input face image is required", { status: 400 });
@@ -61,123 +65,240 @@ export async function POST(req) {
       return new NextResponse("Input face image is invalid", { status: 400 });
     }
 
+    const providerCapabilities = capabilities();
+
     // Construct detailed prompt for AI style simulator
     const cleanGender = gender || "unisex";
-    const cleanStyle = styleName || "short";
-    const cleanColor = colorName || "black";
+    const genderWord = cleanGender === "unisex" ? "" : cleanGender;
     const trimmedPrompt =
       typeof customPrompt === "string" ? customPrompt.slice(0, MAX_PROMPT_LENGTH) : "";
-    const userPrompt = trimmedPrompt ? `, ${trimmedPrompt}` : "";
-    const cleanPrompt = `A high quality professional realistic portrait photo of a ${cleanGender} with a beautiful styled ${cleanColor} ${cleanStyle} hairstyle${userPrompt}. The hairstyle must blend naturally on the person's head, retaining the original facial features, facial structure, skin tone and background of the photo.`;
 
-    // ---------------------------------------------------------------------
-    // Which API key are we using?
-    //
-    // A custom key is only honoured when it was saved on the account by the
-    // signed-in user via /api/user/apikey. It is deliberately NOT read from a
-    // request header or body: accepting one there let any caller claim "I'm
-    // using my own key" and generate for free.
-    // ---------------------------------------------------------------------
-    const customApiKey =
-      typeof session.user.customApiKey === "string"
-        ? session.user.customApiKey.trim()
-        : "";
-    const usingCustomKey = customApiKey.length > 0;
-
-    const serverApiKey =
-      typeof config.ai.apiKey === "string" ? config.ai.apiKey.trim() : "";
-    const hasServerKey = !looksLikePlaceholder(serverApiKey);
-
-    const apiKey = usingCustomKey ? customApiKey : serverApiKey;
-
-    // A request is served by the mock fallback (a stock hairstyle image) when
-    // there is no usable key to call the provider with. That is not a real
-    // generation, so it must never cost the user credits — otherwise an
-    // unconfigured server silently charges every user for a fake result.
-    const willUseMock = !usingCustomKey && !hasServerKey;
-
-    const cost =
-      usingCustomKey || willUseMock ? 0 : config.ai.generationCost || 18;
-
-    // With the server's key we pay up front. With the user's own key we pay
-    // nothing — but the key is proven below before it is treated as valid, so
-    // an invalid key cannot buy free generations.
-    if (!usingCustomKey && cost > 0) {
-      try {
-        await UserService.deductCredits(session.user.id, cost);
-      } catch (err) {
-        return new NextResponse("Insufficient credits", { status: 402 });
+    // A request may carry the full character selection — hair, clothes,
+    // shoes, accessories, pose, expression, background, build — instead of
+    // just a style and a colour. The ids are checked against the catalogue
+    // before they touch anything, and every failure is a 400 that costs no
+    // credits. The client sends ids only; the prompt fragments are rendered
+    // here, so a hand-written request cannot invent its own instructions.
+    let selection = null;
+    if (options !== undefined && options !== null) {
+      const checked = validateSelection(options);
+      if (!checked.ok) {
+        return NextResponse.json({ error: checked.error }, { status: 400 });
       }
+      selection = checked.selection;
     }
 
-    // 2. Generate the image
-    let resultImage = "";
-    let requestId = `mock_${Date.now()}`;
-    let status = "processing";
-    let refunded = false;
-    let failureMessage = "";
+    let cleanPrompt;
+    let cleanStyle;
+    let cleanColor;
+    let framing = null;
 
-    if (!willUseMock) {
+    if (selection) {
+      // The keep-list is derived from what the selection changes: picking a
+      // pose stops the prompt asking for the same pose, so the two cannot
+      // contradict each other.
+      let built;
       try {
-        // MiniMax answers in one request — the finished image comes back in
-        // the response, so there is nothing to poll for.
-        const generated = await generateHairstyleImage({
-          apiKey,
-          prompt: cleanPrompt,
-          inputImage,
+        built = buildCharacterPrompt({
+          selection,
+          genderWord,
+          customPrompt: trimmedPrompt,
+          maxPromptLength: providerCapabilities.promptMaxLength,
         });
-
-        if (!isSafeImageUrl(generated.image)) {
-          throw new Error("The provider returned an unusable image reference.");
-        }
-
-        resultImage = generated.image;
-        requestId = generated.requestId;
-        status = "completed";
       } catch (err) {
-        // The request never produced an image, so the user got nothing.
-        // Refund the credits they were charged for.
-        console.warn("MiniMax generation failed:", err);
-        status = "failed";
-        failureMessage = err?.message || "The image provider could not complete this request.";
-        if (!usingCustomKey && cost > 0) {
-          await UserService.addCredits(session.user.id, cost);
-          refunded = true;
+        if (err instanceof PromptTooLongError) {
+          return NextResponse.json({ error: err.message }, { status: 400 });
         }
+        throw err;
       }
+      cleanPrompt = built.prompt;
+      framing = built.framing;
+      // The row's style and colour columns keep being written — the
+      // dashboard's usage breakdown groups by them.
+      const ids = hairIdsFor(selection);
+      cleanStyle = ids.styleName || "short";
+      cleanColor = ids.colorName || "black";
     } else {
-      // Mock mode — no usable API key, so there is nothing real to call.
-      console.warn(
-        "[GENERATION] MINIMAX_API_KEY is missing or still a placeholder — " +
-          "serving the stock-image fallback. No credits were charged."
-      );
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      resultImage = FALLBACK_HAIRSTYLES[Math.floor(Math.random() * FALLBACK_HAIRSTYLES.length)];
-      status = "completed";
+      const cleanStyleLegacy = styleName || "short";
+      const cleanColorLegacy = colorName || "black";
+      cleanStyle = cleanStyleLegacy;
+      cleanColor = cleanColorLegacy;
+      const userPrompt = trimmedPrompt
+        ? ` Additional detail: ${trimmedPrompt}.`
+        : "";
+
+      // Keep the legacy hair-only path in the same direct edit language as
+      // the full character builder. It describes an edit to the supplied
+      // photo, not a new portrait, and it does not repeat a keep instruction
+      // for every attribute.
+      cleanPrompt =
+        `Edit the supplied reference photo of the same ${genderWord ? `${genderWord} ` : ""}person. ` +
+        `Change their hair to a ${cleanColorLegacy} ${cleanStyleLegacy} hairstyle, replacing their current hair completely.` +
+        `${userPrompt} ` +
+        "Keep the original head position, camera angle, pose, facial expression, framing and background. " +
+        "Preserve their identity, facial structure and skin tone. Leave every unrequested detail unchanged.";
     }
 
-    // 3. Save DB record
-    const creation = await prisma.hairStyle.create({
-      data: {
-        userId: session.user.id,
-        inputImage,
-        resultImage,
-        gender: cleanGender,
-        styleName: cleanStyle,
-        colorName: cleanColor,
-        prompt: cleanPrompt,
-        requestId,
-        status,
-        creditCost: refunded ? 0 : cost,
-      },
-    });
+    // The shape of the result follows the shape of the photo, so the provider
+    // does not have to crop the face out of the frame to fit a square —
+    // unless the chosen pose asks for a wider frame, or the user picked a
+    // ratio of their own.
+    //
+    // Which ratios exist belongs to the provider, so the browser sends the
+    // size of the picture and the server does the matching — a provider with
+    // a different set of shapes cannot be asked for one it does not have.
+    // A ratio the user chose wins over both, because it is the one they
+    // asked for; one the provider does not have is refused in favour of the
+    // shape the photo already has.
+    const aspectRatio = resolveAspectRatio(
+      requestedRatio,
+      body.sourceWidth,
+      body.sourceHeight,
+      providerCapabilities.aspectRatios,
+      framing
+    );
 
-    // A failed generation carries the reason, so the page can say what went
-    // wrong instead of "please try again".
+    // A request is served by the stock-image fallback when the server has no
+    // usable provider credential. That is not a real generation, so it must
+    // never cost the user credits — otherwise an unconfigured server silently
+    // charges every user for a fake result.
+    const willUseMock = !isGenerationConfigured();
+    const cost = willUseMock ? 0 : config.ai.generationCost || 18;
+
+    // ---------------------------------------------------------------------
+    // 1. Write the row first.
+    //
+    // The old order created the row *after* the provider had answered, with a
+    // terminal status. Two things went wrong with that: no row was ever in
+    // "processing" state, so the code that retires a stuck generation never
+    // fired; and a request killed at the platform's timeout left the user
+    // 18 credits poorer with no row for anything to refund against.
+    // ---------------------------------------------------------------------
+    const rowData = {
+      userId: user.id,
+      inputImage,
+      resultImage: "",
+      gender: cleanGender,
+      styleName: cleanStyle,
+      colorName: cleanColor,
+      prompt: cleanPrompt,
+      // Minted here rather than taken from the provider, so it is unique
+      // whatever the provider does — and so the provider's own id can be
+      // kept separately.
+      requestId: `gen_${crypto.randomUUID()}`,
+      status: "processing",
+      creditCost: cost,
+    };
+
+    let creation;
+    try {
+      creation = await prisma.hairStyle.create({
+        data: {
+          ...rowData,
+          options: selection,
+          // The shape of the picture the user asked for. It lives on the row
+          // for the same reason the prompt does: the attempt is a different
+          // request, and it has to make the picture the create request said
+          // it would make. A row made before the column existed has no
+          // aspectRatio, and the attempt falls back to a square.
+          aspectRatio,
+        },
+        // Only the id is needed. An unrestricted create returns every model
+        // column in its RETURNING clause, including columns the database may
+        // not have yet; selecting the id keeps the fallback below genuinely
+        // independent of aspectRatio.
+        select: { id: true },
+      });
+    } catch (err) {
+      // A database that has not had the new columns pushed yet still
+      // generates — the prompt already describes the whole selection, so the
+      // picture comes out the same; what is dropped is the structured
+      // selection, and the browser sends the shape back with each attempt.
+      if (!isMissingSchemaError(err)) throw err;
+      creation = await prisma.hairStyle.create({
+        data: rowData,
+        select: { id: true },
+      });
+    }
+
+    // Keep the exact selection and rendered instruction next to each other.
+    // If a picker choice is missing, this is where that becomes visible:
+    // there cannot be a background replacement without background.scene.
+    console.info(
+      `[GENERATION] created ${creation.id} (ratio ${aspectRatio}, prompt ${cleanPrompt.length} chars), selection ${JSON.stringify(selection)}:`,
+      cleanPrompt
+    );
+
+    // ---------------------------------------------------------------------
+    // 2. Charge for it.
+    //
+    // The charge is recorded in the credit ledger under a reference derived
+    // from the creation, so a refund for the same generation can only ever
+    // happen once — no matter which path triggers it.
+    // ---------------------------------------------------------------------
+    if (cost > 0) {
+      try {
+        await UserService.deductCredits(user.id, cost, {
+          type: "generation",
+          note: `${cleanColor} ${cleanStyle}`,
+          reference: `gen:${creation.id}`,
+        });
+      } catch (err) {
+        // The row was created moments ago and holds no balance, so it can go.
+        await prisma.hairStyle
+          .delete({ where: { id: creation.id } })
+          .catch(() => {});
+
+        if (err instanceof InsufficientCreditsError) {
+          return NextResponse.json(
+            {
+              error:
+                "Insufficient credits. Please purchase a credit pack on the pricing page.",
+            },
+            { status: 402 }
+          );
+        }
+        throw err;
+      }
+    }
+
+    // 3. Hand the work to the attempt.
+    //
+    // The provider is slow — its own fixed cost was measured at about
+    // thirty-seven seconds, and a whole generation at forty-five to
+    // fifty-two — and the platform this app runs on gives a request sixty
+    // seconds in all. Asking for the picture *inside* this request means the
+    // setup work and the provider share the same sixty seconds, and the
+    // picture loses.
+    //
+    // So this request stops here. It has done the work that has to happen
+    // once: the row exists, the prompt is on it, the credits are taken. The
+    // browser then asks `/api/generation/run`, which does almost nothing
+    // except call the provider — so the provider gets a request to itself.
+    //
+    // The answer is 202: the generation is accepted and is under way, and
+    // the picture arrives a moment later.
     return NextResponse.json(
-      status === "failed" ? { ...creation, error: failureMessage } : creation
+      {
+        id: creation.id,
+        status: "processing",
+        aspectRatio,
+        // Whether the credits were taken. In mock mode — no provider
+        // credential on the server — nothing is charged.
+        charged: cost > 0,
+      },
+      { status: 202 }
     );
   } catch (error) {
+    // A provider that is misconfigured — an unknown name in AI_PROVIDER —
+    // says so in words rather than as a stack trace.
+    if (error instanceof GenerationError) {
+      console.error("[GENERATION_POST]", error);
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status || 500 }
+      );
+    }
     console.error("[GENERATION_POST]", error);
     return new NextResponse("Internal Error", { status: 500 });
   }

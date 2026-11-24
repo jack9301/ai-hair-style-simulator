@@ -4,51 +4,119 @@ import { useState, useEffect, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
-  FaUpload, FaSpinner, FaMagic, FaDownload,
+  FaUpload, FaSpinner, FaMagic, FaDownload, FaImages,
   FaCut, FaCoins, FaCheck, FaExclamationTriangle, FaTimes, FaChevronDown
 } from "react-icons/fa";
 import clsx from "clsx";
-import { prepareImageForUpload } from "../lib/image-prepare";
-
-const GENDERS = [
-  { id: "unisex", name: "Unisex / Neutral" },
-  { id: "female", name: "Female" },
-  { id: "male", name: "Male" }
-];
-
-const HAIR_STYLES = [
-  { id: "short", name: "Short Hair Cut", desc: "Clean and neat short trim" },
-  { id: "medium", name: "Medium Length", desc: "Shoulder-length cut" },
-  { id: "long", name: "Long Hair", desc: "Flowing long tresses" },
-  { id: "curly", name: "Curly Hair", desc: "Bouncy, defined curls" },
-  { id: "pixie", name: "Pixie Cut", desc: "Short, trendy crop" },
-  { id: "bob", name: "Classic Bob", desc: "Sleek bob cut" },
-  { id: "buzzcut", name: "Buzz Cut", desc: "Very short shaved look" },
-  { id: "bald", name: "Bald / Clean Shaved", desc: "No hair look" },
-  { id: "undercut", name: "Undercut", desc: "Shaved sides with styled top" }
-];
-
-const HAIR_COLORS = [
-  { id: "black", name: "Natural Black", desc: "Deep dark hair color" },
-  { id: "dark brown", name: "Dark Brown", desc: "Rich chocolate brown" },
-  { id: "light brown", name: "Light Brown", desc: "Warm chestnut brown" },
-  { id: "blonde", name: "Golden Blonde", desc: "Bright blonde highlights" },
-  { id: "platinum blonde", name: "Platinum Blonde", desc: "Cool silver-blonde" },
-  { id: "auburn", name: "Auburn / Red", desc: "Fiery ginger-red" },
-  { id: "pink", name: "Pastel Pink", desc: "Soft neon pink shade" },
-  { id: "blue", name: "Midnight Blue", desc: "Vibrant electric blue" },
-  { id: "silver", name: "Silver Grey", desc: "Trendy metallic silver" },
-  { id: "purple", name: "Lavender Purple", desc: "Rich royal purple" }
-];
+import { prepareImageForUpload, detectImageSize, fileToDataUrl } from "../lib/image-prepare";
+import { GENDERS } from "@/lib/hairstyle-options";
+import { optionById } from "@/lib/character-options";
+import { validateSelection, framingForSelection } from "@/lib/character-prompt";
+import { PROVIDER_CAPABILITIES } from "@/lib/ai/capabilities";
+import {
+  emptyWorkspaceSnapshot,
+  loadWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+  workspaceStorageKey,
+} from "@/lib/workspace-storage";
+import OptionPicker from "@/components/OptionPicker";
+import config from "@/lib/config";
 
 /**
- * How many times we check a creation that has not come back yet.
+ * How many times the browser asks for a picture that has not arrived.
  *
- * The AI provider answers in one request, so this is only a safety net for a
- * row that is still settling. 2.5s between attempts puts the ceiling at a
- * little over two minutes.
+ * The provider is slow — its own fixed cost is about thirty-seven seconds and
+ * a whole generation runs from forty-five to sixty-seven — and the platform
+ * gives one request sixty seconds. So the request that makes the picture can
+ * run out of time, and the browser asks again. Three goes is a little over
+ * three minutes, which is longer than anyone waits for a picture.
  */
-const MAX_POLL_ATTEMPTS = 48;
+const MAX_GENERATION_ATTEMPTS = 3;
+
+/**
+ * What the Studio opens on when nothing else says otherwise: a short black
+ * haircut, the way it always has. Everything else starts at "keep as it is"
+ * — the photo's own clothes, pose, expression and background survive until
+ * the user picks otherwise.
+ */
+const DEFAULT_SELECTION = { hair: { style: "short", color: "black" } };
+
+/**
+ * The ratios the picker offers before the server has answered.
+ *
+ * The live list comes from the provider's own capabilities — which provider
+ * is active is the server's business, and the browser cannot read it. This
+ * is the fallback for the moment before that answer arrives, and for the
+ * case where it never does.
+ */
+const FALLBACK_RATIOS = PROVIDER_CAPABILITIES.minimax.aspectRatios;
+
+/**
+ * The shape of a picture, as the picker would name it.
+ *
+ * A rendered picture is 832 by 1248 pixels; what the user cares about is
+ * "2:3". A shape the provider does not name is reduced to its own numbers,
+ * so the label is always the truth about the picture on screen.
+ */
+function ratioLabel(size, known) {
+  if (!size?.width || !size?.height) return "";
+
+  const exact = (known || []).find((ratio) => {
+    const [w, h] = String(ratio).split(":").map(Number);
+    if (!w || !h) return false;
+    return Math.abs(size.width / size.height - w / h) < 0.02;
+  });
+  if (exact) return exact;
+
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const g = gcd(size.width, size.height) || 1;
+  return `${Math.round(size.width / g)}:${Math.round(size.height / g)}`;
+}
+
+/**
+ * The little rectangle that shows a ratio's shape in the picker.
+ *
+ * The widest side is 24 pixels, so every shape fits the same slot and the
+ * picker reads as a row of pictures rather than a row of numbers.
+ */
+function ratioBox(ratio) {
+  const parts = String(ratio).split(":").map(Number);
+  const [w, h] = parts;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { w: 24, h: 24 };
+  }
+  const scale = 24 / Math.max(w, h);
+  return {
+    w: Math.max(4, Math.round(w * scale)),
+    h: Math.max(4, Math.round(h * scale)),
+  };
+}
+
+/**
+ * A stored selection, or a stored style-and-colour pair from before the
+ * selection existed, read into the picker's shape.
+ *
+ * Every id is checked against the catalogue rather than trusted: a
+ * preference saved by an older version of the app, or a creation row made
+ * before a category existed, must not produce a chip the picker does not
+ * have.
+ */
+function readSelection(raw) {
+  if (!raw) return null;
+  const checked = validateSelection(raw);
+  return checked.ok && Object.keys(checked.selection).length > 0
+    ? checked.selection
+    : null;
+}
+
+function readLegacyHair(styleId, colorId) {
+  const hair = {};
+  const style = styleId && optionById("hair", "style", styleId);
+  const color = colorId && optionById("hair", "color", colorId);
+  if (style && style.prompt !== null) hair.style = style.id;
+  if (color && color.prompt !== null) hair.color = color.id;
+  return Object.keys(hair).length > 0 ? { hair } : null;
+}
 
 export default function StudioPage() {
   const { data: session, update: updateSession } = useSession();
@@ -57,21 +125,31 @@ export default function StudioPage() {
   // Inputs
   const [inputImage, setInputImage] = useState("");
   const [gender, setGender] = useState("unisex");
-  const [styleName, setStyleName] = useState("short");
-  const [colorName, setColorName] = useState("black");
+  // What the user picked in this visit. Null means "no pick yet", which lets
+  // the saved preference — and then the built-in default — show through.
+  const [pickedSelection, setPickedSelection] = useState(null);
   const [customPrompt, setCustomPrompt] = useState("");
   const [enhanceFace, setEnhanceFace] = useState(true);
-  const [resultImage, setResultImage] = useState("");
+  // The ratio the finished picture should have. Empty means "follow the
+  // photo", which is what the app has always done.
+  const [aspectRatio, setAspectRatio] = useState("");
+  // The ratios the active provider accepts, asked of the server.
+  const [providerRatios, setProviderRatios] = useState(FALLBACK_RATIOS);
+  // The size of the photo that was uploaded, and of the picture that came
+  // back — so each preview can be shown at its own shape rather than in a
+  // box that crops it.
+  const [sourceSize, setSourceSize] = useState(null);
+  const [resultSize, setResultSize] = useState(null);
+  // The finished picture is fetched from its own endpoint rather than being
+  // carried inside the response that announces it, so the page shows the
+  // result without waiting for a megabyte of base64 to travel with it.
+  const [resultImageUrl, setResultImageUrl] = useState("");
   const [creationId, setCreationId] = useState("");
 
   // Dropdown States
   const [isGenderOpen, setIsGenderOpen] = useState(false);
-  const [isStyleOpen, setIsStyleOpen] = useState(false);
-  const [isColorOpen, setIsColorOpen] = useState(false);
 
   const genderRef = useRef(null);
-  const styleRef = useRef(null);
-  const colorRef = useRef(null);
 
   // Status
   const [isUploading, setIsUploading] = useState(false);
@@ -80,6 +158,92 @@ export default function StudioPage() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const timerIntervalRef = useRef(null);
+
+  // Which account's stored workspace has been restored into these states.
+  // Null means "not yet". Keeping the owner, rather than a boolean, stops a
+  // render for a new account writing the previous account's photo into the
+  // new account's storage before the restore effect has run.
+  const [restoredWorkspaceOwner, setRestoredWorkspaceOwner] = useState(null);
+  const workspaceUserId = session?.user?.id || "guest";
+
+  // Restore the working state when the Studio is opened again in this tab.
+  // Reading in an effect, rather than in useState's initial value, keeps the
+  // server-rendered page and the client's first render identical.
+  useEffect(() => {
+    let cancelled = false;
+
+    // Restore in a callback rather than synchronously in the effect body:
+    // the effect is subscribing to this account's external stored state, and
+    // the owner gate below keeps the initial blank render from overwriting it.
+    queueMicrotask(() => {
+      if (cancelled) return;
+
+      const restored =
+        loadWorkspaceSnapshot(
+          window.sessionStorage,
+          workspaceStorageKey(workspaceUserId),
+          FALLBACK_RATIOS
+        ) || emptyWorkspaceSnapshot();
+
+      setInputImage(restored.inputImage);
+      setSourceSize(restored.sourceSize);
+      setPickedSelection(restored.selection);
+      setCustomPrompt(restored.customPrompt);
+      setEnhanceFace(restored.enhanceFace);
+      setGender(restored.gender);
+      setAspectRatio(restored.aspectRatio);
+      setResultImageUrl(restored.resultImageUrl);
+      setResultSize(restored.resultSize);
+      setCreationId(restored.creationId);
+      setGeneratingStatus(restored.resultImageUrl ? "success" : "");
+      setGeneratingError("");
+      setElapsedSeconds(0);
+      setIsUploading(false);
+      setRestoredWorkspaceOwner(workspaceUserId);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceUserId]);
+
+  // Save after every working-state change. The owner check is what prevents
+  // the initial blank render replacing the snapshot before it was restored.
+  useEffect(() => {
+    if (restoredWorkspaceOwner !== workspaceUserId) return;
+
+    saveWorkspaceSnapshot(
+      window.sessionStorage,
+      workspaceStorageKey(workspaceUserId),
+      {
+        inputImage,
+        sourceSize,
+        selection: pickedSelection,
+        customPrompt,
+        enhanceFace,
+        gender,
+        aspectRatio,
+        resultImageUrl,
+        resultSize,
+        creationId,
+      },
+      providerRatios
+    );
+  }, [
+    restoredWorkspaceOwner,
+    workspaceUserId,
+    inputImage,
+    sourceSize,
+    pickedSelection,
+    customPrompt,
+    enhanceFace,
+    gender,
+    aspectRatio,
+    resultImageUrl,
+    resultSize,
+    creationId,
+    providerRatios,
+  ]);
 
   // Load saved hairstyle if URL has ?id=
   useEffect(() => {
@@ -93,11 +257,18 @@ export default function StudioPage() {
           if (res.ok) {
             const data = await res.json();
             setInputImage(data.inputImage);
-            setResultImage(data.resultImage);
+            setResultImageUrl(data.imageUrl);
             setCreationId(data.id);
             setGender(data.gender);
-            setStyleName(data.styleName);
-            setColorName(data.colorName);
+            // A loaded creation is an explicit choice, so the saved
+            // preference must not overwrite it. It lands in the same state
+            // as a manual pick, which is what makes it win.
+            setPickedSelection(
+              readSelection(data.options) ??
+                readLegacyHair(data.styleName, data.colorName)
+            );
+            const size = await detectImageSize(data.inputImage);
+            setSourceSize(size);
           }
         } catch (e) {
           console.error("Error loading saved creation:", e);
@@ -107,10 +278,90 @@ export default function StudioPage() {
     }
   }, []);
 
+  // The provider's own list of ratios.
+  //
+  // Which provider is active is the server's business — the browser cannot
+  // read its environment — so it asks. The static list stands if the answer
+  // never comes: the server checks the ratio it is given against the
+  // provider's own list either way, so a stale answer here can only change
+  // which shapes are offered, never which shape is used.
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const res = await fetch("/api/ai/capabilities");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        if (Array.isArray(data.aspectRatios) && data.aspectRatios.length > 0) {
+          setProviderRatios(data.aspectRatios);
+        }
+      } catch {
+        // The fallback list stays.
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // The finished picture's own shape, so the preview shows it at that shape
+  // rather than letterboxing it into a fixed box.
+  //
+  // The size is cleared where the picture is cleared, not here: an effect
+  // that resets state on the way in makes React render twice for nothing.
+  useEffect(() => {
+    if (!resultImageUrl) return;
+
+    let cancelled = false;
+
+    (async () => {
+      const size = await detectImageSize(resultImageUrl);
+      if (!cancelled) setResultSize(size);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resultImageUrl]);
+
+  // The selection the studio runs on.
+  //
+  // Three sources, in order of how deliberate they are: what the user picked
+  // in this visit (a manual pick, or a creation loaded from `?id=`), then the
+  // selection saved on their account — or, from before selections existed,
+  // the style and colour saved on their account — then the built-in default.
+  //
+  // Deriving it rather than copying it into state on an effect matters:
+  // the session arrives asynchronously, so an effect would show the default
+  // first and then change it under the visitor, and a `useState` initial
+  // value would be captured before the preference is known and never applied
+  // at all.
+  const savedSelection =
+    readSelection(session?.user?.preferredOptions) ??
+    readLegacyHair(session?.user?.preferredStyle, session?.user?.preferredColor);
+
+  const selection = pickedSelection ?? savedSelection ?? DEFAULT_SELECTION;
+
+  // The frame the chosen options ask for — a full-body pose needs a taller
+  // picture than a headshot. The ratio picker shows this next to the
+  // choices, so the user is told when the shape they picked does not suit
+  // the pose they picked.
+  const framing = framingForSelection(selection);
+
+  // The shape of the finished picture, as the picker would name it — so the
+  // preview says "2:3" rather than "832 by 1248".
+  const resultRatioLabel = ratioLabel(resultSize, providerRatios);
+
+  // The shape of the photo that was uploaded, for the same reason: it is
+  // what "Auto" in the ratio picker will follow.
+  const sourceRatioLabel = ratioLabel(sourceSize, providerRatios);
+
   // Timer hook
   useEffect(() => {
     if (generatingStatus === "generating") {
-      setElapsedSeconds(0);
       timerIntervalRef.current = setInterval(() => {
         setElapsedSeconds((prev) => prev + 1);
       }, 1000);
@@ -126,8 +377,6 @@ export default function StudioPage() {
   useEffect(() => {
     const handleOutsideClick = (e) => {
       if (genderRef.current && !genderRef.current.contains(e.target)) setIsGenderOpen(false);
-      if (styleRef.current && !styleRef.current.contains(e.target)) setIsStyleOpen(false);
-      if (colorRef.current && !colorRef.current.contains(e.target)) setIsColorOpen(false);
     };
     document.addEventListener("mousedown", handleOutsideClick);
     return () => document.removeEventListener("mousedown", handleOutsideClick);
@@ -139,8 +388,8 @@ export default function StudioPage() {
 
     // Uploading spends the server's image-generation quota, so the endpoint
     // requires a signed-in user. Send them to the login page, which offers
-    // Google, email and API-key sign-in — jumping straight to Google would
-    // hide the other two.
+    // Google and email sign-in — jumping straight to Google would hide the
+    // other one.
     if (!session?.user) {
       router.push("/login");
       return;
@@ -154,20 +403,17 @@ export default function StudioPage() {
       // and converts it before anything leaves the page.
       const prepared = await prepareImageForUpload(file);
 
-      const formData = new FormData();
-      formData.append("file", prepared);
-
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error || "Upload failed");
-      }
-      const data = await res.json();
-      setInputImage(data.url);
-      setResultImage("");
+      // The picture becomes a data: URL here, in the browser. It used to be
+      // uploaded to the server, which encoded it there and sent the string
+      // back — several megabytes of upload and a round trip for something
+      // the browser already had in its hand.
+      const url = await fileToDataUrl(prepared);
+      setInputImage(url);
+      setResultImageUrl("");
+      setResultSize(null);
+      // The photo's own shape, so the preview can show all of it.
+      const size = await detectImageSize(url);
+      setSourceSize(size);
     } catch (err) {
       console.error(err);
       alert(err.message || "Failed to upload image. Please try again.");
@@ -192,18 +438,43 @@ export default function StudioPage() {
 
     setGeneratingStatus("generating");
     setGeneratingError("");
-    setResultImage("");
+    setResultImageUrl("");
+    setResultSize(null);
+    // The clock starts here rather than in the effect that runs the timer:
+    // resetting it there would be a second update to the same value a
+    // render later, for no reason.
+    setElapsedSeconds(0);
 
     try {
+      // The provider re-frames the picture to the ratio it is asked for, so
+      // the result keeps the shape of the photo the user picked rather than
+      // being cropped into a square. Which ratios exist belongs to the
+      // provider, so the browser sends the picture's own size and the server
+      // picks the ratio.
+      const size = await detectImageSize(inputImage);
+
       const res = await fetch("/api/generation", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           inputImage,
+          sourceWidth: size?.width ?? null,
+          sourceHeight: size?.height ?? null,
           gender,
-          styleName,
-          colorName,
-          customPrompt: `${customPrompt}${enhanceFace ? ", highly detailed, realistic skin texture, beautiful studio lighting" : ""}`
+          // The ids, not the words: the server renders the prompt from its
+          // own copy of the catalogue.
+          options: selection,
+          // The shape the user asked for. Empty means "the shape of the
+          // photo", which the server works out for itself.
+          aspectRatio: aspectRatio || null,
+          customPrompt: [
+            customPrompt.trim(),
+            enhanceFace
+              ? "highly detailed, realistic skin texture, beautiful studio lighting"
+              : "",
+          ]
+            .filter(Boolean)
+            .join(", ")
         })
       });
 
@@ -216,21 +487,30 @@ export default function StudioPage() {
         return;
       }
 
-      if (res.status === 504) {
+      if (!res.ok) {
+        // The server explains what went wrong — a rejected key, a rate
+        // limit, a provider that is down. Throwing all of that away and
+        // showing "try again" would leave the user with nothing to act on.
+        const body = await res.json().catch(() => null);
         setGeneratingError(
-          "The AI took too long to answer and the request timed out. Please try again."
+          body?.error ||
+            (res.status === 504
+              ? "The AI took too long to answer and the request timed out. Please try again."
+              : "Generation request failed. Please try again.")
         );
         setGeneratingStatus("error");
+        // A failed generation is refunded, so the balance in the navbar has
+        // moved even though the request did not succeed.
+        updateSession();
         return;
       }
 
-      if (!res.ok) throw new Error("Generation request failed");
       const data = await res.json();
 
       updateSession(); // refresh credits
 
-      if (data.status === "completed" && data.resultImage) {
-        setResultImage(data.resultImage);
+      if (data.status === "completed" && data.imageUrl) {
+        setResultImageUrl(data.imageUrl);
         setCreationId(data.id);
         setGeneratingStatus("success");
       } else if (data.status === "failed") {
@@ -238,11 +518,14 @@ export default function StudioPage() {
         // generic "try again".
         setGeneratingError(
           data.error ||
-            "AI hairstyle fitting failed. Please review your photo and try again."
+            "The transformation failed. Please review your photo and try again."
         );
         setGeneratingStatus("error");
       } else {
-        pollResult(data.id);
+        // The generation was accepted. The picture is made in a request of
+        // its own — the provider is slow, and the platform gives a request
+        // sixty seconds — so the browser asks for it until it arrives.
+        runGeneration(data.id, data.aspectRatio);
       }
     } catch (err) {
       console.error(err);
@@ -251,83 +534,113 @@ export default function StudioPage() {
     }
   };
 
-  const pollResult = async (id) => {
-    let completed = false;
-    // The provider answers in a single request, so this is only a safety net
-    // for a creation that is still settling. Give it a couple of minutes and
-    // then stop rather than polling for ever.
-    let attempts = 0;
-
-    while (!completed && attempts < MAX_POLL_ATTEMPTS) {
-      attempts += 1;
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-
+  /**
+   * Ask for the picture until it arrives.
+   *
+   * The picture is made by the provider, and the provider's own fixed cost
+   * was measured at about thirty-seven seconds — a whole generation at
+   * forty-five to sixty-seven. That does not fit in one request on the plan
+   * this app runs on, so the request that makes the picture is given the
+   * whole of a request, and when the provider is too slow even for that the
+   * browser asks again.
+   *
+   * The credits are taken once, when the generation is created, and given
+   * back if every attempt fails.
+   */
+  const runGeneration = async (id, ratio) => {
+    for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
       try {
-        const res = await fetch(`/api/creations?id=${id}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === "completed" && data.resultImage) {
-            setResultImage(data.resultImage);
-            setCreationId(data.id);
-            setGeneratingStatus("success");
-            completed = true;
-          } else if (data.status === "failed") {
-            setGeneratingError(
-              data.error ||
-                "AI hairstyle fitting failed. Please review your photo and try again."
-            );
-            setGeneratingStatus("error");
-            completed = true;
-          }
+        const res = await fetch("/api/generation/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, aspectRatio: ratio || null })
+        });
+
+        const data = await res.json().catch(() => null);
+
+        if (data?.status === "completed" && data.imageUrl) {
+          setResultImageUrl(data.imageUrl);
+          setCreationId(data.id);
+          setGeneratingStatus("success");
+          updateSession();
+          return;
+        }
+
+        if (data?.status === "failed") {
+          setGeneratingError(
+            data.error ||
+              "The transformation failed. Please review your photo and try again."
+          );
+          setGeneratingStatus("error");
+          // The credits went back with the failure.
+          updateSession();
+          return;
+        }
+
+        // Still working: the provider did not answer in time and the server
+        // is waiting for another go.
+        if (attempt < MAX_GENERATION_ATTEMPTS) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
         }
       } catch (err) {
-        console.error("Error polling database status:", err);
+        console.error(err);
       }
     }
 
-    if (!completed) {
-      setGeneratingError(
-        "This request is taking longer than expected. Check your gallery in a moment."
-      );
-      setGeneratingStatus("error");
+    // Every attempt ran out of time. The row is retired and the credits
+    // come back.
+    try {
+      await fetch("/api/generation/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, abandon: true })
+      });
+    } catch (err) {
+      console.error(err);
     }
+
+    setGeneratingError(
+      "The image provider did not answer in time. Your credits have been returned."
+    );
+    setGeneratingStatus("error");
+    updateSession();
   };
 
   const handleDownload = async () => {
-    if (!resultImage) return;
+    if (!resultImageUrl) return;
     try {
-      const response = await fetch(resultImage);
+      const response = await fetch(resultImageUrl);
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `hairstyle_${creationId || Date.now()}.jpg`;
+      a.download = `character_${creationId || Date.now()}.jpg`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (e) {
-      window.open(resultImage, "_blank");
+      window.open(resultImageUrl, "_blank");
     }
   };
 
   return (
     <div className="flex-1 flex flex-col md:flex-row md:overflow-hidden overflow-y-auto bg-zinc-950 text-zinc-100 font-sans">
-      
+
       {/* ─── LEFT PANEL: OPTIONS ────────────────────────────────────────── */}
       <div className="w-full md:w-[420px] border-r border-zinc-800 bg-zinc-900/60 flex flex-col md:overflow-y-auto overflow-visible flex-shrink-0">
-        
+
         {/* Header */}
         <div className="p-5 border-b border-zinc-800 flex-shrink-0 bg-zinc-900/80">
           <h1 className="text-lg font-heading font-extrabold text-white tracking-tight flex items-center gap-2">
-            <FaCut className="text-violet-400 rotate-90" /> AI Hairstyle Studio
+            <FaCut className="text-violet-400 rotate-90" /> AI Character Studio
           </h1>
-          <p className="text-xs text-zinc-300 mt-1.5 font-medium">Upload your portrait photo and virtually change your haircut and hair color.</p>
+          <p className="text-xs text-zinc-300 mt-1.5 font-medium">Upload your portrait photo and change the hair, clothes, pose and background.</p>
         </div>
 
         {/* Form controls */}
         <div className="p-5 space-y-6 flex-1 bg-zinc-900/30">
-          
+
           {/* 1. Portrait Upload */}
           <div>
             <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
@@ -335,19 +648,36 @@ export default function StudioPage() {
             </label>
             <div className="relative group border border-dashed border-zinc-700 hover:border-violet-500 rounded-lg overflow-hidden bg-zinc-950 transition-all duration-200">
               {inputImage ? (
-                <div className="relative aspect-[4/3] w-full">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={inputImage} alt="Input Portrait" className="w-full h-full object-cover" />
-                  <button
-                    onClick={() => {
-                      setInputImage("");
-                      setResultImage("");
-                    }}
-                    className="absolute top-2 right-2 p-1.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 hover:text-red-400 border border-zinc-800 cursor-pointer transition-colors"
-                    title="Remove image"
-                  >
-                    <FaTimes className="text-[10px]" />
-                  </button>
+                <div className="flex flex-col">
+                  <div className="relative flex justify-center">
+                    {/* The photo is shown whole, at its own shape: the box
+                        grows with the picture instead of cropping it. */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={inputImage}
+                      alt="Input Portrait"
+                      className="block w-auto h-auto max-w-full max-h-[340px] object-contain"
+                    />
+                    <button
+                      onClick={() => {
+                        setInputImage("");
+                        setResultImageUrl("");
+                        setSourceSize(null);
+                        setResultSize(null);
+                      }}
+                      className="absolute top-2 right-2 p-1.5 rounded-full bg-zinc-900/90 hover:bg-zinc-800 hover:text-red-400 border border-zinc-800 cursor-pointer transition-colors"
+                      title="Remove image"
+                    >
+                      <FaTimes className="text-[10px]" />
+                    </button>
+                  </div>
+                  {/* The photo's own shape, so "Auto" in the ratio picker
+                      says something the user can read. */}
+                  {sourceRatioLabel && (
+                    <span className="self-center mt-2 mb-2 text-[9px] font-black text-zinc-400 uppercase tracking-wider">
+                      Your photo · {sourceRatioLabel}
+                    </span>
+                  )}
                 </div>
               ) : (
                 <label className="flex flex-col items-center justify-center p-4 text-center cursor-pointer aspect-[4/3]">
@@ -375,8 +705,6 @@ export default function StudioPage() {
               type="button"
               onClick={() => {
                 setIsGenderOpen(!isGenderOpen);
-                setIsStyleOpen(false);
-                setIsColorOpen(false);
               }}
               className="w-full bg-zinc-950 border border-zinc-800 hover:border-zinc-700 rounded-lg px-4 py-3.5 text-left text-xs font-extrabold text-white flex justify-between items-center cursor-pointer transition-all focus:outline-none focus:ring-1 focus:ring-violet-500/50"
             >
@@ -412,107 +740,83 @@ export default function StudioPage() {
             )}
           </div>
 
-          {/* 3. Custom Select Dropdown: Hairstyle Category */}
-          <div ref={styleRef} className="relative">
+          {/* 3. The character options */}
+          <div>
             <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
-              3. Select Hairstyle Preset
+              3. Choose What Changes
             </label>
-            <button
-              type="button"
-              onClick={() => {
-                setIsStyleOpen(!isStyleOpen);
-                setIsGenderOpen(false);
-                setIsColorOpen(false);
-              }}
-              className="w-full bg-zinc-950 border border-zinc-800 hover:border-zinc-700 rounded-lg px-4 py-3.5 text-left text-xs font-extrabold text-white flex justify-between items-center cursor-pointer transition-all focus:outline-none focus:ring-1 focus:ring-violet-500/50"
-            >
-              <div>
-                <div className="font-extrabold">{HAIR_STYLES.find(h => h.id === styleName)?.name}</div>
-              </div>
-              <FaChevronDown className={clsx("text-zinc-500 text-[10px] transition-transform duration-200", isStyleOpen && "transform rotate-180")} />
-            </button>
+            <p className="text-[9px] text-zinc-500 font-bold mb-3">
+              Anything left at &quot;keep as it is&quot; stays the way the photo has it.
+            </p>
+            <OptionPicker
+              value={selection}
+              onChange={setPickedSelection}
+              variant="studio"
+            />
+          </div>
 
-            {isStyleOpen && (
-              <div className="absolute z-30 top-full mt-1 w-full bg-zinc-900 border border-zinc-800 rounded-lg shadow-xl py-1.5 max-h-60 overflow-y-auto overscroll-contain">
-                {HAIR_STYLES.map((h) => {
-                  const isSelected = styleName === h.id;
-                  return (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => {
-                        setStyleName(h.id);
-                        setIsStyleOpen(false);
-                      }}
-                      className={clsx(
-                        "w-full text-left px-4 py-2.5 text-xs transition-colors flex justify-between items-center cursor-pointer",
-                        isSelected
-                          ? "bg-violet-600/20 text-white font-extrabold border-l-2 border-violet-500"
-                          : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                      )}
-                    >
-                      <div>
-                        <div className="font-bold">{h.name}</div>
-                        <div className="text-[9px] text-zinc-400 mt-0.5">{h.desc}</div>
-                      </div>
-                      {isSelected && <FaCheck className="text-violet-400 text-xs" />}
-                    </button>
-                  );
-                })}
-              </div>
+          {/* 4. Image Ratio */}
+          <div>
+            <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
+              4. Image Ratio
+            </label>
+            <p className="text-[9px] text-zinc-500 font-bold mb-3">
+              The shape of the finished picture. &quot;Auto&quot; keeps the shape of your photo.
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setAspectRatio("")}
+                aria-pressed={aspectRatio === ""}
+                className={clsx(
+                  "flex flex-col items-center justify-center gap-1 py-2 rounded-lg border transition-all cursor-pointer",
+                  aspectRatio === ""
+                    ? "bg-violet-600/20 border-violet-500 text-white"
+                    : "bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600 hover:text-white"
+                )}
+              >
+                <FaImages className="text-xs" />
+                <span className="text-[10px] font-black">Auto</span>
+                <span className="text-[8px] opacity-60 font-bold">match photo</span>
+              </button>
+
+              {providerRatios.map((ratio) => {
+                const box = ratioBox(ratio);
+                const isSelected = aspectRatio === ratio;
+                return (
+                  <button
+                    key={ratio}
+                    type="button"
+                    onClick={() => setAspectRatio(ratio)}
+                    aria-pressed={isSelected}
+                    title={`${ratio} picture`}
+                    className={clsx(
+                      "flex flex-col items-center justify-center gap-1 py-2 rounded-lg border transition-all cursor-pointer",
+                      isSelected
+                        ? "bg-violet-600/20 border-violet-500 text-white"
+                        : "bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600 hover:text-white"
+                    )}
+                  >
+                    <span className="flex h-7 items-center justify-center w-full">
+                      <span
+                        className={clsx("block border-2 rounded-sm", isSelected ? "border-violet-400" : "border-zinc-500")}
+                        style={{ width: `${box.w}px`, height: `${box.h}px` }}
+                      />
+                    </span>
+                    <span className="text-[10px] font-black">{ratio}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {aspectRatio && framing === "full-body" && aspectRatio !== "2:3" && (
+              <p className="text-[9px] font-bold text-amber-300 mt-2">
+                A full-body pose fits better in 2:3 — you picked {aspectRatio}.
+              </p>
             )}
           </div>
 
-          {/* 4. Custom Select Dropdown: Hair Color (Situates near bottom, opens upwards) */}
-          <div ref={colorRef} className="relative">
-            <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
-              4. Select Hair Color
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setIsColorOpen(!isColorOpen);
-                setIsGenderOpen(false);
-                setIsStyleOpen(false);
-              }}
-              className="w-full bg-zinc-950 border border-zinc-800 hover:border-zinc-700 rounded-lg px-4 py-3.5 text-left text-xs font-extrabold text-white flex justify-between items-center cursor-pointer transition-all focus:outline-none focus:ring-1 focus:ring-violet-500/50"
-            >
-              <span>{HAIR_COLORS.find(c => c.id === colorName)?.name}</span>
-              <FaChevronDown className={clsx("text-zinc-500 text-[10px] transition-transform duration-200", isColorOpen && "transform rotate-180")} />
-            </button>
-
-            {isColorOpen && (
-              <div className="absolute z-30 bottom-full mb-1 w-full bg-zinc-900 border border-zinc-800 rounded-lg shadow-xl py-1.5 max-h-60 overflow-y-auto overscroll-contain">
-                {HAIR_COLORS.map((c) => {
-                  const isSelected = colorName === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setColorName(c.id);
-                        setIsColorOpen(false);
-                      }}
-                      className={clsx(
-                        "w-full text-left px-4 py-2.5 text-xs transition-colors flex justify-between items-center cursor-pointer",
-                        isSelected
-                          ? "bg-violet-600/20 text-white font-extrabold border-l-2 border-violet-500"
-                          : "text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                      )}
-                    >
-                      <div>
-                        <div className="font-bold">{c.name}</div>
-                        <div className="text-[9px] text-zinc-400 mt-0.5">{c.desc}</div>
-                      </div>
-                      {isSelected && <FaCheck className="text-violet-400 text-xs" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* 5. Custom Toggle Switch: Face Details Enhancement */}
+          {/* Face Details Toggle */}
           <div className="flex items-center justify-between p-3 bg-zinc-950 border border-zinc-800 rounded-lg">
             <div>
               <span className="text-xs font-extrabold text-white block">Optimize Face Details</span>
@@ -535,7 +839,7 @@ export default function StudioPage() {
             </button>
           </div>
 
-          {/* 6. Custom Prompt Instructions */}
+          {/* 5. Custom Prompt Instructions */}
           <div>
             <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
               5. Custom / Additional Styling (Optional)
@@ -545,7 +849,7 @@ export default function StudioPage() {
               onChange={(e) => setCustomPrompt(e.target.value)}
               rows={2}
               className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2.5 text-xs font-medium text-white placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-violet-500/50 resize-none transition-all"
-              placeholder="e.g. wet styled look, comb over, business formal cuts..."
+              placeholder="Extra detail on top of your picks, e.g. wet styled look, soft evening light..."
             />
           </div>
 
@@ -561,19 +865,19 @@ export default function StudioPage() {
             {generatingStatus === "generating" ? (
               <>
                 <FaSpinner className="animate-spin text-xs text-white" />
-                <span>Simulating Haircut... ({elapsedSeconds}s)</span>
+                <span>Transforming... ({elapsedSeconds}s)</span>
               </>
             ) : (
               <>
                 <FaMagic className="text-xs text-white animate-pulse" />
-                <span>{session?.user ? "Generate Hair Transformation" : "Sign in with Google"}</span>
+                <span>{session?.user ? "Generate Transformation" : "Sign in to generate"}</span>
               </>
             )}
           </button>
           <div className="flex items-center justify-between text-[9px] font-black text-zinc-400 px-1">
-            <span>{Boolean(session?.user?.customApiKey) ? "Cost: 0 Credits (Custom API Key)" : "Cost: 18 Credits"}</span>
+            <span>Cost: {config.ai.generationCost} Credits</span>
             <span className="flex items-center gap-1 text-amber-300 bg-amber-955/20 border border-amber-800/40 rounded px-2 py-0.5 font-bold">
-              <FaCoins /> {Boolean(session?.user?.customApiKey) ? "Bypasses Credits" : "Deducts balance live"}
+              <FaCoins /> Deducts balance live
             </span>
           </div>
 
@@ -589,14 +893,14 @@ export default function StudioPage() {
 
       {/* ─── RIGHT PANEL: OUTPUT PREVIEW ────────────────────────────────────────── */}
       <div className="flex-1 flex flex-col md:overflow-hidden bg-zinc-950">
-        
+
         {/* Output Header */}
         <div className="px-5 py-3.5 bg-zinc-900/40 border-b border-zinc-800 flex items-center justify-between gap-3 flex-shrink-0">
           <div className="min-w-0">
-            <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight leading-none">Simulation Outcome Preview</h2>
-            <p className="text-[10px] text-zinc-400 mt-1 font-medium font-sans">View your newly simulated hairstyles and hair colors</p>
+            <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight leading-none">Transformation Preview</h2>
+            <p className="text-[10px] text-zinc-400 mt-1 font-medium font-sans">View your newly transformed character</p>
           </div>
-          {resultImage && (
+          {resultImageUrl && (
             <button
               onClick={handleDownload}
               className="flex items-center gap-1.5 text-xs font-bold text-white bg-zinc-900 border border-zinc-800 px-3.5 py-2 rounded-lg hover:bg-zinc-800 hover:border-zinc-700 transition-all cursor-pointer"
@@ -608,27 +912,21 @@ export default function StudioPage() {
 
         {/* Main preview body */}
         <div className="flex-1 p-5 flex flex-col justify-center items-center overflow-y-auto max-w-4xl mx-auto w-full">
-          <div className="relative w-full aspect-[4/5] rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950 shadow-2xl flex items-center justify-center max-h-[75vh]">
-            
-            {resultImage ? (
-              <div className="relative w-full h-full group">
+          {/* The box takes the shape of whatever it holds: the finished
+              picture at its own ratio, the photo at the photo's ratio. A
+              fixed box with the picture fitted inside it is what made the
+              preview look cropped before. */}
+          <div className="relative inline-flex max-w-full rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950 shadow-2xl items-center justify-center min-h-[300px] min-w-[240px]">
+
+            {resultImageUrl ? (
+              <div className="relative group inline-flex">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={resultImage}
-                  alt="AI Hairstyle Simulator Result"
-                  className="w-full h-full object-cover"
+                  src={resultImageUrl}
+                  alt="AI Character Studio Result"
+                  className="block w-auto h-auto max-w-full max-h-[75vh] object-contain"
                 />
 
-                {/* Floating original overlay badge */}
-                {inputImage && (
-                  <div className="absolute bottom-4 right-4 bg-zinc-900/90 border border-zinc-800 p-2.5 rounded-lg flex flex-col gap-1.5 z-20 shadow-xl max-w-[130px] backdrop-blur">
-                    <div className="text-[8px] font-bold text-zinc-400 uppercase tracking-wider">Before Photo</div>
-                    <div className="h-14 w-11 rounded overflow-hidden border border-zinc-800 bg-zinc-950">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={inputImage} alt="Original Face" className="w-full h-full object-cover" />
-                    </div>
-                  </div>
-                )}
               </div>
             ) : generatingStatus === "generating" ? (
               <div className="flex flex-col items-center justify-center text-center p-8 bg-zinc-950 text-zinc-200">
@@ -636,23 +934,25 @@ export default function StudioPage() {
                   <div className="h-16 w-16 rounded-full border-2 border-dashed border-violet-500 animate-spin" />
                   <FaCut className="absolute text-xl text-transparent bg-clip-text bg-gradient-to-r from-violet-400 to-fuchsia-400 animate-bounce rotate-90" />
                 </div>
-                <p className="text-sm font-heading font-black text-white">Simulating Hairstyle...</p>
+                <p className="text-sm font-heading font-black text-white">Transforming Character...</p>
                 <p className="text-xs text-zinc-400 mt-2.5 max-w-xs leading-relaxed font-medium">
-                  Blending fibers, adjusting hair volume, and applying the styling tint onto the head contour. Estimated time: 10-15s...
+                  Applying your picks onto the photo while keeping the same identity. Estimated time: 10-15s...
                 </p>
               </div>
             ) : (
               inputImage ? (
-                <div className="flex flex-col items-center justify-center gap-4 p-6 w-full h-full max-h-[70vh]">
-                  <div className="flex flex-col items-center gap-2 max-w-[240px] w-full">
+                <div className="flex flex-col items-center justify-center gap-4 p-6">
+                  <div className="flex flex-col items-center gap-2">
                     <div className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Your Portrait Photo</div>
-                    <div className="aspect-[4/5] w-full rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900 shadow-md">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={inputImage} alt="Face Upload Preview" className="w-full h-full object-cover" />
-                    </div>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={inputImage}
+                      alt="Face Upload Preview"
+                      className="block w-auto h-auto max-w-full max-h-[60vh] object-contain rounded-xl border border-zinc-800 bg-zinc-900 shadow-md"
+                    />
                   </div>
                   <p className="text-[11px] text-zinc-400 text-center font-bold">
-                    Click "Generate Hair Transformation" on the left to start AI styling.
+                    Click &quot;Generate Transformation&quot; on the left to start.
                   </p>
                 </div>
               ) : (
@@ -665,10 +965,13 @@ export default function StudioPage() {
             )}
 
             {/* Status badge overlay */}
-            {resultImage && (
+            {resultImageUrl && (
               <div className="absolute top-4 left-4 bg-zinc-950/95 border border-zinc-850 text-violet-400 text-[9px] font-black px-2.5 py-1 rounded-lg z-20 shadow-md flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-ping" />
-                <span>Simulated Look</span>
+                <span>Transformed Look</span>
+                {resultRatioLabel && (
+                  <span className="text-zinc-300">· {resultRatioLabel}</span>
+                )}
               </div>
             )}
           </div>

@@ -8,6 +8,10 @@
 // in every database row. Decoding and re-encoding in the browser fixes both
 // problems at once: the file is always a JPEG, and never bigger than it needs
 // to be.
+//
+// It also fixes a third one: the picture never has to travel to the server
+// and back. The browser can make the data: URL itself, in a moment, rather
+// than uploading several megabytes for the server to encode and send back.
 
 /**
  * Longest edge we keep. Big enough for a face, small enough that the
@@ -19,10 +23,39 @@ const MAX_EDGE = 1024;
 const JPEG_QUALITY = 0.92;
 
 /**
- * A JPEG this size or smaller is already good to go, so it is passed
+ * A JPEG this size or smaller, and already within the edge limit, is passed
  * through untouched rather than decoded and re-encoded for nothing.
+ *
+ * The limit used to be two megabytes, and it was on the file size alone — so
+ * a twelve-megapixel photo was handed to the provider and written into the
+ * database exactly as it was picked, nearly three megabytes of base64 each
+ * time. The provider scales the reference down anyway and the gallery shows
+ * it in a small box, so the long edge is the limit that matters.
  */
-const MAX_PASSTHROUGH_BYTES = 2 * 1024 * 1024;
+const MAX_PASSTHROUGH_BYTES = 400 * 1024;
+
+/**
+ * The largest file we will even try to open.
+ *
+ * Past this the browser is being asked to decode more pixels than it has any
+ * reason to, and the picture is not going to be usable anyway.
+ */
+export const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+
+/**
+ * The types we accept from the file picker.
+ *
+ * The provider takes JPEG and PNG only. Anything else — a HEIC straight off a
+ * phone, a WEBP, a GIF — is converted to a JPEG in the browser.
+ */
+export const ACCEPTED_SOURCE_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+  "image/gif",
+];
 
 /** Decode a file into an <img> element. */
 function loadImageElement(file) {
@@ -56,16 +89,30 @@ function loadImageElement(file) {
 export async function prepareImageForUpload(file) {
   const type = (file.type || "").toLowerCase();
 
-  if (type === "image/jpeg" && file.size <= MAX_PASSTHROUGH_BYTES) {
-    return file;
+  if (file.size > MAX_SOURCE_BYTES) {
+    throw new Error(
+      "This photo is too large to use. Please pick a smaller one."
+    );
   }
 
+  // The dimensions are needed either way — to decide whether the picture has
+  // to be scaled down, and to draw it — so the file is opened once, here.
   const img = await loadImageElement(file);
 
   const sourceWidth = img.naturalWidth || img.width;
   const sourceHeight = img.naturalHeight || img.height;
   if (!sourceWidth || !sourceHeight) {
     throw new Error("This image could not be read. Please try a different photo.");
+  }
+
+  // A picture that is already small enough is left alone: re-encoding it
+  // would cost quality for nothing.
+  if (
+    type === "image/jpeg" &&
+    Math.max(sourceWidth, sourceHeight) <= MAX_EDGE &&
+    file.size <= MAX_PASSTHROUGH_BYTES
+  ) {
+    return file;
   }
 
   const scale = Math.min(1, MAX_EDGE / Math.max(sourceWidth, sourceHeight));
@@ -96,4 +143,52 @@ export async function prepareImageForUpload(file) {
 
   const name = file.name ? file.name.replace(/\.[^.]+$/, "") : "photo";
   return new File([blob], `${name}.jpg`, { type: "image/jpeg" });
+}
+
+/**
+ * Read a file into a data: URL.
+ *
+ * The provider takes the reference image inline as base64, so the picture has
+ * to become a string. The browser already has it — turning it into one here
+ * costs a moment, and sending it to the server to be encoded there and sent
+ * back cost several megabytes of upload and a round trip for a string the
+ * browser already had the ingredients for.
+ */
+export function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () =>
+      reject(
+        new Error("This image could not be read. Please try a different photo.")
+      );
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * The size of an already-prepared image.
+ *
+ * The provider re-frames the picture to whatever ratio it is asked for, and a
+ * re-frame is what loses the face: a tall photo asked for as a square is
+ * cropped into a close-up, and a subject who is not in the middle of the
+ * frame can be cropped out altogether. Asking for the ratio the photo
+ * already has keeps the whole frame, and the face with it.
+ *
+ * Which ratios exist is the provider's business, so the browser sends the
+ * size and the server decides. Returns null when the picture cannot be read,
+ * and the server then falls back to a square.
+ */
+export async function detectImageSize(dataUrl) {
+  try {
+    const response = await fetch(dataUrl);
+    const blob = await response.blob();
+    const bitmap = await createImageBitmap(blob);
+    const size = { width: bitmap.width, height: bitmap.height };
+    if (typeof bitmap.close === "function") bitmap.close();
+    if (!size.width || !size.height) return null;
+    return size;
+  } catch {
+    return null;
+  }
 }

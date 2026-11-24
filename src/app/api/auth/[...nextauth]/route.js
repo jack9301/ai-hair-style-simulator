@@ -2,6 +2,17 @@ import NextAuth from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { probeSchema } from "@/lib/prisma";
 
+/**
+ * This route is rendered for every request, and never ahead of one.
+ *
+ * next-auth reads the session cookie and the request headers, so the answer
+ * belongs to the request that asked for it and cannot be baked in. Saying so
+ * explicitly also stops Next from trying to generate static paths for the
+ * catch-all — the step that, when its worker died, left the development
+ * server answering every auth request with a 500.
+ */
+export const dynamic = "force-dynamic";
+
 const handler = NextAuth(authOptions);
 
 /**

@@ -20,9 +20,12 @@ const config = {
     }
   },
   ai: {
-    // The image provider is MiniMax. The key is read from the environment on
-    // the server only — it is never exposed to the browser.
-    apiKey: process.env.MINIMAX_API_KEY,
+    // Which image backend is active. The provider's own credential lives in
+    // the provider's module (`src/lib/ai/providers/<name>.js`) and is read
+    // from the environment there — deliberately not here, because this file is
+    // bundled into the browser and a key in it would be one refactor away from
+    // leaking.
+    provider: process.env.AI_PROVIDER || "minimax",
     generationCost: 18, // Deducted per AI call
   }
 };

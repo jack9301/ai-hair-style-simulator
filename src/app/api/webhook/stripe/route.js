@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
-import { BillingService } from "@/lib/services/billing";
+import { BillingService, WebhookSignatureError } from "@/lib/services/billing";
 
 // Stripe webhook signature verification uses Node `crypto`; pin to the Node runtime
 // so it always has access to Node crypto.
@@ -22,6 +22,15 @@ export async function POST(req) {
   } catch (error) {
     // Don't forward the raw error — it can contain Stripe internals.
     console.error("Stripe webhook processing error:", error);
+
+    // A signature that does not verify will never verify, however many times
+    // it is delivered, so 400 is the honest answer.
+    if (error instanceof WebhookSignatureError) {
+      return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
+    }
+
+    // Anything else has to be retried, or the customer's credits are lost.
+    // Stripe does not retry a 4xx.
     return NextResponse.json({ error: "Webhook processing failed" }, { status: 500 });
   }
 }

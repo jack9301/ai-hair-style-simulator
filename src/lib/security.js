@@ -8,7 +8,7 @@
 //
 // The runtime-agnostic configuration checks live in `src/lib/secrets.js`.
 
-import { createHash, timingSafeEqual } from "crypto";
+import { createHash } from "crypto";
 
 export { assertSecureServerConfig, looksLikePlaceholder } from "./secrets";
 
@@ -43,20 +43,22 @@ export const ALLOWED_IMAGE_TYPES = [
  */
 export const AI_INPUT_IMAGE_TYPES = ["image/jpeg", "image/png"];
 
+/**
+ * True when a value is an address the browser may be sent to.
+ *
+ * Only two shapes qualify: an https address, and an image the app is
+ * holding itself as a data: URL. Anything else — a javascript: address, a
+ * page on another host, a data: URL that is not an image — is refused,
+ * because a generation's picture ends up in an `src` attribute.
+ */
+export function isSafeImageUrl(value) {
+  if (typeof value !== "string" || !value) return false;
+  return /^https:\/\//i.test(value) || /^data:image\//i.test(value);
+}
+
 /** SHA-256 of a string, hex encoded. */
 export function sha256Hex(value) {
   return createHash("sha256").update(String(value), "utf8").digest("hex");
-}
-
-/**
- * Constant-time string comparison. Both sides are hashed first so the
- * comparison always runs over equal-length buffers.
- */
-export function timingSafeStringEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const left = Buffer.from(sha256Hex(a), "utf8");
-  const right = Buffer.from(sha256Hex(b), "utf8");
-  return timingSafeEqual(left, right);
 }
 
 /**

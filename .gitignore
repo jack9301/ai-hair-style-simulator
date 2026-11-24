@@ -24,6 +24,9 @@
 .DS_Store
 *.pem
 
+# the owner's running brief — it holds a live Supabase password
+ask-ai-hairstyle.txt
+
 # debug
 npm-debug.log*
 yarn-debug.log*

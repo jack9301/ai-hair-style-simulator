@@ -3,7 +3,7 @@
 import { signIn, useSession } from "next-auth/react";
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FaGoogle, FaKey, FaInfoCircle, FaArrowRight, FaEnvelope, FaExclamationTriangle } from "react-icons/fa";
+import { FaGoogle, FaInfoCircle, FaArrowRight, FaEnvelope, FaExclamationTriangle } from "react-icons/fa";
 import toast, { Toaster } from "react-hot-toast";
 import { FAILURES } from "@/lib/auth-errors";
 
@@ -76,8 +76,7 @@ function LoginContent() {
   const reason = searchParams.get("reason");
   const failureMessage = explainFailure(reason, searchParams.get("error"));
 
-  const [activeTab, setActiveTab] = useState("google"); // "google" | "email" | "apikey"
-  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [activeTab, setActiveTab] = useState("google"); // "google" | "email"
   const [emailInput, setEmailInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [emailMode, setEmailMode] = useState("signin"); // "signin" | "signup"
@@ -94,40 +93,6 @@ function LoginContent() {
       toast.error(failureMessage);
     }
   }, [failureMessage]);
-
-  const handleApiKeyLogin = async (e) => {
-    e.preventDefault();
-    const key = apiKeyInput.trim();
-    if (!key) {
-      toast.error("Please enter a valid MiniMax API key");
-      return;
-    }
-    if (key.length < 5) {
-      toast.error("API Key appears too short");
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const res = await signIn("credentials", {
-        apiKey: key,
-        redirect: false,
-        callbackUrl: next,
-      });
-
-      if (res?.error) {
-        toast.error(res.error || "Failed to sign in with API key");
-      } else {
-        toast.success("Signed in with API Key successfully!");
-        router.push(next);
-      }
-    } catch (err) {
-      console.error(err);
-      toast.error("An error occurred during API key authentication");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const handleEmailAuth = async (e) => {
     e.preventDefault();
@@ -168,7 +133,14 @@ function LoginContent() {
           );
           return;
         }
-        toast.success("Account created! Signing you in...");
+        if (data?.warning) {
+          // The account exists and works, but something did not go as it
+          // should — the welcome credits, most likely. Saying so is better
+          // than leaving the user to find out at the first generation.
+          toast.error(data.warning);
+        } else {
+          toast.success("Account created! Signing you in...");
+        }
       }
 
       const res = await signIn("email", {
@@ -219,7 +191,7 @@ function LoginContent() {
           </div>
           <h2 className="text-2xl font-black uppercase tracking-tight">Sign In to Studio</h2>
           <p className="text-xs font-semibold text-secondary-text leading-relaxed px-2">
-            Choose your preferred sign-in method: Google Account, Email, or a custom MiniMax API Key.
+            Choose your preferred sign-in method: Google Account or Email.
           </p>
         </div>
 
@@ -249,19 +221,6 @@ function LoginContent() {
           >
             <FaEnvelope className="text-primary" />
             <span>Email</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("apikey")}
-            className={`flex-1 py-2 rounded-md text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-              activeTab === "apikey"
-                ? "bg-bg-card text-white shadow-sm border border-divider/40"
-                : "text-secondary-text hover:text-white"
-            }`}
-          >
-            <FaKey className="text-amber-400" />
-            <span>API Key</span>
           </button>
         </div>
 
@@ -407,52 +366,13 @@ function LoginContent() {
                 : "Need an account? Create one"}
             </button>
           </form>
-        ) : (
-          <form onSubmit={handleApiKeyLogin} className="space-y-4 pt-2">
-            <div className="space-y-1.5">
-              <label className="block text-[11px] uppercase font-bold text-secondary-text tracking-wider">
-                MiniMax API Key
-              </label>
-              <div className="relative">
-                <input
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="Enter your MiniMax API key"
-                  className="w-full bg-bg-page border border-divider rounded-lg px-3.5 py-2.5 text-xs text-white placeholder-secondary-text/50 focus:outline-none focus:border-primary transition-colors"
-                />
-              </div>
-              <div className="flex justify-end">
-                <a
-                  href="https://platform.minimax.cn"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[10px] text-primary hover:underline font-semibold"
-                >
-                  Get API Key from MiniMax →
-                </a>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isSubmitting || !apiKeyInput.trim()}
-              className="w-full py-3 bg-primary hover:bg-primary/90 text-white rounded-full text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-md active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <span>{isSubmitting ? "Authenticating..." : "Sign In with API Key"}</span>
-              <FaArrowRight className="text-xs" />
-            </button>
-
-            <p className="text-[11px] text-center text-amber-400/90 font-medium">
-              ⚡ Simulates hairstyles using your API key. 0 website credits required!
-            </p>
-          </form>
-        )}
+        ) : null}
 
         <div className="flex items-start gap-2.5 bg-primary/5 border border-primary/10 p-3.5 rounded text-[11px] leading-relaxed text-secondary-text">
           <FaInfoCircle className="text-primary text-xs shrink-0 mt-0.5" />
           <span>
-            By signing in, you agree to our Terms of Service. API keys are kept secure and encrypted for generation calls.
+            By signing in, you agree to our Terms of Service. Generations use your
+            credit balance.
           </span>
         </div>
       </div>

@@ -1,24 +1,61 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "../../../lib/auth";
+import { requireUser } from "../../../lib/require-user";
 import { prisma } from "../../../lib/prisma";
-import { UserService } from "../../../lib/services/user";
+import { isStale, retireStaleCreation } from "../../../lib/services/creations";
+import { creationImageUrl } from "../../../lib/creation-image";
+import { isMissingSchemaError } from "../../../lib/schema-errors";
 
 /**
- * How long a creation may stay "processing" before we call it failed.
+ * Every column of a creation except the finished picture.
  *
- * The image provider answers in a single request, so a creation is finished
- * by the time the response is sent. A row that is still "processing" long
- * after that means the request died half-way through — the process was
- * restarted, say — and it would otherwise stay unfinished for ever, with the
- * gallery spinning on it.
+ * The picture is fetched on its own, from the image endpoint, so it is never
+ * read out of the database here. A row's base64 image is megabytes; carrying
+ * it in the answer meant the database had to hand it over first, and the
+ * browser then had to parse it before it could show anything.
  */
-const PROCESSING_TIMEOUT_MS = 15 * 60 * 1000;
+const ONE_ROW = {
+  id: true,
+  userId: true,
+  inputImage: true,
+  gender: true,
+  styleName: true,
+  colorName: true,
+  prompt: true,
+  requestId: true,
+  providerRequestId: true,
+  status: true,
+  creditCost: true,
+  createTime: true,
+  updateTime: true,
+};
+
+/** The single row, plus the character selection that produced it. */
+const ONE_ROW_WITH_OPTIONS = { ...ONE_ROW, options: true };
+
+/**
+ * Fetch one creation with its selection, tolerating a database that has not
+ * had the options column pushed yet — the answer then just lacks it, and the
+ * Studio falls back to the style and colour ids the row has always had.
+ */
+async function findOneWithOptions(where) {
+  try {
+    return await prisma.hairStyle.findFirst({
+      where,
+      select: ONE_ROW_WITH_OPTIONS,
+    });
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+    return await prisma.hairStyle.findFirst({ where, select: ONE_ROW });
+  }
+}
 
 export async function GET(req) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
+    // The id is checked as well as the session: `userId: undefined` is not
+    // "no user", it is "every user whose id is undefined", which would drop
+    // the filter altogether and hand another person's photo back.
+    const user = await requireUser();
+    if (!user) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
@@ -26,58 +63,80 @@ export async function GET(req) {
     const id = searchParams.get("id");
 
     if (id) {
-      let creation = await prisma.hairStyle.findFirst({
-        where: { id, userId: session.user.id }
-      });
+      let creation = await findOneWithOptions({ id, userId: user.id });
       if (!creation) {
         return new NextResponse("Not Found", { status: 404 });
       }
 
       if (isStale(creation)) {
         // Retire it and give the credits back — see the list branch below.
-        const { count } = await prisma.hairStyle.updateMany({
-          where: { id: creation.id, status: "processing" },
-          data: { status: "failed", creditCost: 0 },
-        });
-        if (count === 1) {
-          const cost = creation.creditCost || 0;
-          if (cost > 0) {
-            await UserService.addCredits(creation.userId, cost);
-          }
-        }
-        creation = await prisma.hairStyle.findFirst({
-          where: { id, userId: session.user.id }
-        });
+        await retireStaleCreation(creation);
+        creation = await findOneWithOptions({ id, userId: user.id });
       }
 
-      return NextResponse.json(creation);
+      // The picture is not carried here either. It is fetched on its own,
+      // from the image endpoint, so the detail view and the grid both get
+      // it the same way.
+      return NextResponse.json({
+        ...creation,
+        imageUrl: creationImageUrl(creation.id),
+        inputUrl: creationImageUrl(creation.id, "input"),
+      });
     }
 
     // 1. Fetch user's creations
     //
-    // `inputImage` is left out on purpose. It is the original photo, stored
-    // inline as base64, and the gallery only needs it for the one result the
-    // user opens — the detail view fetches it on demand from the single-row
-    // endpoint. Carrying it in every row of the list doubled the size of the
-    // response for nothing.
-    const creations = await prisma.hairStyle.findMany({
-      where: { userId: session.user.id },
-      orderBy: { createTime: "desc" },
-      select: {
-        id: true,
-        userId: true,
-        resultImage: true,
-        gender: true,
-        styleName: true,
-        colorName: true,
-        prompt: true,
-        requestId: true,
-        status: true,
-        creditCost: true,
-        createTime: true,
-        updateTime: true,
-      },
-    });
+    // Neither image is carried here. `inputImage` is the original photo and
+    // `resultImage` is the finished one, both stored inline as base64, and
+    // a gallery of twenty generations was a single response of several
+    // megabytes that took the better part of a minute to arrive. The list
+    // carries the metadata; the pictures are fetched on their own, in
+    // parallel, by the browser — which can then cache them.
+    //
+    // `options` — the character selection, a few hundred bytes — does come
+    // along, so the detail view can say what was changed without a second
+    // request. A database that has not had the column pushed yet simply
+    // answers without it.
+    let creations;
+    try {
+      creations = await prisma.hairStyle.findMany({
+        where: { userId: user.id },
+        orderBy: { createTime: "desc" },
+        select: {
+          id: true,
+          userId: true,
+          gender: true,
+          styleName: true,
+          colorName: true,
+          prompt: true,
+          requestId: true,
+          status: true,
+          creditCost: true,
+          createTime: true,
+          updateTime: true,
+          options: true,
+        },
+      });
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      creations = await prisma.hairStyle.findMany({
+        where: { userId: user.id },
+        orderBy: { createTime: "desc" },
+        select: {
+          id: true,
+          userId: true,
+          gender: true,
+          styleName: true,
+          colorName: true,
+          prompt: true,
+          requestId: true,
+          status: true,
+          creditCost: true,
+          createTime: true,
+          updateTime: true,
+        },
+      });
+    }
 
     // 2. Retire the ones that never finished.
     //
@@ -88,37 +147,27 @@ export async function GET(req) {
     // retired the row refunds it.
     const stale = creations.filter(isStale);
     for (const creation of stale) {
-      const { count } = await prisma.hairStyle.updateMany({
-        where: { id: creation.id, status: "processing" },
-        data: { status: "failed", creditCost: 0 },
-      });
-      if (count === 1) {
-        const cost = creation.creditCost || 0;
-        if (cost > 0) {
-          await UserService.addCredits(creation.userId, cost);
-        }
-      }
+      await retireStaleCreation(creation);
       creation.status = "failed";
     }
 
-    return NextResponse.json(creations);
+    return NextResponse.json(
+      creations.map((creation) => ({
+        ...creation,
+        imageUrl: creationImageUrl(creation.id),
+        inputUrl: creationImageUrl(creation.id, "input"),
+      }))
+    );
   } catch (error) {
     console.error("[CREATIONS_GET]", error);
     return new NextResponse("Internal Error", { status: 500 });
   }
 }
 
-/** True when a creation has been "processing" for too long to still be real. */
-function isStale(creation) {
-  if (creation.status !== "processing") return false;
-  const started = creation.createTime ? new Date(creation.createTime).getTime() : 0;
-  return Date.now() - started > PROCESSING_TIMEOUT_MS;
-}
-
 export async function DELETE(req) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user) {
+    const user = await requireUser();
+    if (!user) {
       return new NextResponse("Unauthorized", { status: 401 });
     }
 
@@ -130,7 +179,7 @@ export async function DELETE(req) {
     }
 
     const creation = await prisma.hairStyle.findFirst({
-      where: { id, userId: session.user.id }
+      where: { id, userId: user.id }
     });
 
     if (!creation) {
