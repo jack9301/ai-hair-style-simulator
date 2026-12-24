@@ -48,3 +48,27 @@ export const PROVIDER_CAPABILITIES = {
 
 /** The provider ids the app knows how to talk to. */
 export const PROVIDER_IDS = Object.keys(PROVIDER_CAPABILITIES);
+
+/**
+ * Every ratio any provider offers.
+ *
+ * The browser cannot read which provider is active — that is the server's
+ * business — so the picker starts from this list and replaces it with the
+ * active provider's own as soon as the server answers.
+ */
+export const FALLBACK_ASPECT_RATIOS = [
+  ...new Set(
+    Object.values(PROVIDER_CAPABILITIES).flatMap((provider) => provider.aspectRatios)
+  ),
+];
+
+/**
+ * The prompt limit to assume before the server has answered.
+ *
+ * The browser cannot read the active provider's limits, so it starts from
+ * the smallest one any provider offers — a limit that is too generous would
+ * let the user write a prompt the server then refuses.
+ */
+export const FALLBACK_PROMPT_MAX_LENGTH = Math.min(
+  ...Object.values(PROVIDER_CAPABILITIES).map((provider) => provider.promptMaxLength)
+);

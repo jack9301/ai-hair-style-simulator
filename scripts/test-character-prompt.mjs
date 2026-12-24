@@ -22,6 +22,8 @@ const {
   PromptTooLongError,
 } = await import("../src/lib/character-prompt.js");
 
+const { CATEGORIES, CATEGORY_IDS } = await import("../src/lib/character-options.js");
+
 let passed = 0;
 let failed = 0;
 
@@ -38,11 +40,6 @@ function promptFor(selection, options = {}) {
   const checked = validateSelection(selection);
   if (!checked.ok) throw new Error(checked.error);
   return buildCharacterPrompt({ selection: checked.selection, ...options });
-}
-
-/** The one combined preservation sentence, if there is one. */
-function keptText(prompt) {
-  return prompt.match(/Keep the original ([^.]+)\./)?.[1] || "";
 }
 
 /* ── validateSelection: the shape ────────────────────────────────────── */
@@ -62,36 +59,25 @@ check("an unknown aspect is rejected",
   !validateSelection({ hair: { length: "long" } }).ok);
 check("an unknown option is rejected",
   !validateSelection({ hair: { style: "mohican" } }).ok);
-check("an unknown accessory is rejected",
-  !validateSelection({ accessories: { item: ["jetpack"] } }).ok);
+
+/* ── the catalogue no longer offers accessories or build ─────────────── */
+
+check("accessories is no longer a category", !CATEGORY_IDS.includes("accessories"));
+check("build is no longer a category", !CATEGORY_IDS.includes("build"));
+check("the categories are hair, clothes, shoes, pose, expression and background",
+  CATEGORY_IDS.join(",") === "hair,outfit,shoes,pose,emotion,background");
+check("an accessories selection is refused",
+  !validateSelection({ accessories: { item: ["glasses"] } }).ok);
+check("a build selection is refused",
+  !validateSelection({ build: { build: "athletic" } }).ok);
+check("no category has a multi-select aspect",
+  CATEGORIES.every((c) => c.aspects.every((a) => !a.multi)));
 
 /* ── validateSelection: the shapes of the values ─────────────────────── */
 
 check("a single-select aspect rejects an array",
   !validateSelection({ hair: { style: ["curly"] } }).ok);
-check("a multi-select aspect rejects a string",
-  !validateSelection({ accessories: { item: "glasses" } }).ok);
-check("an empty accessories list means nothing picked", (() => {
-  const r = validateSelection({ accessories: { item: [] } });
-  return r.ok && !r.selection.accessories;
-})());
-
-/* ── validateSelection: the accessories rules ────────────────────────── */
-
-check("six accessories are allowed",
-  validateSelection({ accessories: { item: ["beanie", "glasses", "necklace", "watch", "ring", "scarf"] } }).ok);
-check("seven accessories are refused",
-  !validateSelection({ accessories: { item: ["beanie", "glasses", "necklace", "watch", "ring", "scarf", "belt"] } }).ok);
-check("\"no accessories\" cannot be combined",
-  !validateSelection({ accessories: { item: ["none", "glasses"] } }).ok);
-check("\"no accessories\" alone is a real pick", (() => {
-  const r = validateSelection({ accessories: { item: ["none"] } });
-  return r.ok && r.selection.accessories.item.length === 1 && r.selection.accessories.item[0] === "none";
-})());
-check("duplicate picks are collapsed", (() => {
-  const r = validateSelection({ accessories: { item: ["glasses", "glasses"] } });
-  return r.ok && r.selection.accessories.item.length === 1;
-})());
+check("an empty selection is fine", validateSelection({}).ok);
 
 /* ── validateSelection: normalisation ────────────────────────────────── */
 
@@ -108,179 +94,117 @@ check("a selection of keeps is an empty selection", (() => {
   return r.ok && Object.keys(r.selection).length === 0;
 })());
 
-/* ── the prompt is direct edit language, not repeated templates ──────── */
+/* ── the prompt is a photographic caption ────────────────────────────── */
 
 const hairOnly = promptFor({ hair: { style: "curly", color: "auburn" } }).prompt;
 
-check("the opening asks for an edit to the supplied photo",
-  hairOnly.startsWith("Edit the supplied reference photo of the same person."));
-check("hair and its colour become one instruction",
-  hairOnly.includes("Change their hair to thick, bouncy curly auburn red hair."));
+check("the prompt opens by naming the reference as the likeness",
+  hairOnly.startsWith("Use the person in the attached reference photo as the likeness."));
+check("the prompt describes a photograph",
+  hairOnly.includes("Photorealistic portrait photograph of a person"));
+check("the subject and the first attribute read as one phrase",
+  hairOnly.includes("of a person with thick, bouncy curly auburn red hair"));
 check("the old Give them template is gone", !hairOnly.includes("Give them"));
 check("the old Do not redesign sentence is gone", !hairOnly.includes("Do not redesign"));
-check("the keep-list is one sentence",
-  hairOnly.includes("Keep the original head position, camera angle, pose, facial expression, framing and background."));
-check("identity protection does not freeze the expression",
-  hairOnly.includes("Preserve their identity, facial structure and skin tone.") &&
-  !hairOnly.includes("Keep their face"));
-check("unrequested details are protected",
-  hairOnly.includes("Leave every unrequested detail unchanged."));
-check("the opening comes before the changes",
-  hairOnly.indexOf("Edit the supplied") < hairOnly.indexOf("Change their hair"));
-check("the changes come before the keep-list",
-  hairOnly.indexOf("Change their hair") < hairOnly.indexOf("Keep the original"));
+check("there is no keep-list any more", !hairOnly.includes("Keep the same"));
+check("the composition is stated", hairOnly.includes("Head-and-shoulders composition"));
+check("the framing is stated", hairOnly.includes("centered framing"));
+check("the texture is stated", hairOnly.includes("natural skin texture"));
+check("the lens is stated", hairOnly.includes("85mm lens"));
+check("the depth of field is stated", hairOnly.includes("shallow depth of field"));
+check("the finish is stated", hairOnly.includes("editorial photography quality"));
+check("the likeness comes before the description",
+  hairOnly.indexOf("as the likeness") < hairOnly.indexOf("Photorealistic"));
+check("the description comes before the craft",
+  hairOnly.indexOf("Photorealistic") < hairOnly.indexOf("composition"));
 
 check("a hair colour alone changes only the colour",
-  promptFor({ hair: { color: "black" } }).prompt.includes("Change their hair colour to black."));
+  promptFor({ hair: { color: "black" } }).prompt.includes("of a person with black hair."));
 check("a shaved head does not also ask for coloured hair",
-  promptFor({ hair: { style: "bald", color: "black" } }).prompt.includes("Change their hair to a shaved head.") &&
+  promptFor({ hair: { style: "bald", color: "black" } }).prompt.includes("with a shaved head.") &&
   !promptFor({ hair: { style: "bald", color: "black" } }).prompt.includes("black hair"));
-check("clothes and their colour become one instruction",
-  promptFor({ outfit: { garment: "leather-jacket", color: "black" } }).prompt.includes("Dress them in a leather jacket in black."));
-check("shoes and their colour become one instruction",
-  promptFor({ shoes: { type: "boots", color: "brown" } }).prompt.includes("Put them in leather boots in brown."));
-check("accessories are grouped into one instruction",
-  promptFor({ accessories: { item: ["glasses", "necklace"], color: "gold" } }).prompt.includes("Add a pair of glasses and a delicate necklace in gold."));
-check("no accessories means removing them",
-  promptFor({ accessories: { item: ["none"] } }).prompt.includes("Remove all accessories."));
+check("clothes and their colour read as one phrase",
+  promptFor({ outfit: { garment: "leather-jacket", color: "black" } }).prompt.includes("wearing a leather jacket in black"));
+check("the shoes join the clothes",
+  promptFor({ outfit: { garment: "t-shirt" }, shoes: { type: "sneakers" } }).prompt.includes("wearing a plain t-shirt with sneakers"));
+check("shoes alone still read as clothing",
+  promptFor({ shoes: { type: "boots", color: "brown" } }).prompt.includes("wearing leather boots in brown"));
+check("a woman's description says a woman",
+  promptFor({ hair: { style: "bob" } }, { genderWord: "female" }).prompt.includes("of a woman with"));
+check("a man's description says a man",
+  promptFor({ hair: { style: "bob" } }, { genderWord: "male" }).prompt.includes("of a man with"));
+check("an unknown gender describes a person",
+  promptFor({ hair: { style: "bob" } }).prompt.includes("of a person with"));
 
-/* ── releases: a change never contradicts a keep ─────────────────────── */
+/* ── pose, expression, scene and light ───────────────────────────────── */
 
-const withPose = promptFor({ pose: { pose: "kneeling" } });
+const withPose = promptFor({ pose: { pose: "kneeling" } }).prompt;
 
-check("a pose change is explicit", withPose.prompt.includes("Show them kneeling on one knee."));
-check("a pose change releases the pose", !keptText(withPose.prompt).includes("pose"));
-check("a pose change releases the camera angle", !keptText(withPose.prompt).includes("camera angle"));
-check("a pose change releases the framing", !keptText(withPose.prompt).includes("framing"));
-check("a pose change releases the head position", !keptText(withPose.prompt).includes("head position"));
-check("a pose change keeps the expression", keptText(withPose.prompt).includes("facial expression"));
-check("a pose change keeps the background", keptText(withPose.prompt).includes("background"));
-check("a kneeling pose asks for the full body", withPose.framing === "full-body");
-check("a half-body gesture asks for the half body",
-  promptFor({ pose: { pose: "waving" } }).framing === "half-body");
-check("no pose means no framing hint",
-  promptFor({ hair: { style: "bob" } }).framing === null);
+check("a pose is described in the picture", withPose.includes("kneeling on one knee"));
+check("a full-body pose asks for a full-body photograph",
+  withPose.includes("Photorealistic full-body photograph of a person"));
+check("a full-body pose asks for a full-body composition",
+  withPose.includes("Full-body composition"));
+check("a full-body pose asks for a wide lens", withPose.includes("35mm lens"));
+check("a full-body pose asks for a deep field", withPose.includes("deep depth of field"));
 
-const withCrying = promptFor({ emotion: { emotion: "crying" } }).prompt;
+const halfBody = promptFor({ pose: { pose: "waving" } }).prompt;
+check("a half-body gesture asks for a waist-up composition",
+  halfBody.includes("Waist-up composition"));
+check("a half-body gesture asks for a 50mm lens", halfBody.includes("50mm lens"));
 
-check("crying is an unmistakable instruction",
-  withCrying.includes("Make them cry with visible tears in their eyes."));
-check("crying does not preserve the old expression",
-  !keptText(withCrying).includes("facial expression"));
-check("crying does not say to keep the face unchanged",
-  !withCrying.includes("Keep their face") && !withCrying.includes("facial features"));
-check("an expression change keeps the pose", keptText(withCrying).includes("pose"));
-check("smiling remains natural language",
-  promptFor({ emotion: { emotion: "smiling" } }).prompt.includes("Show them with a warm, closed-mouth smile."));
+const withEmotion = promptFor({ emotion: { emotion: "crying" } }).prompt;
+check("crying is unmistakable",
+  withEmotion.includes("tearful expression with tears in their eyes"));
+check("crying sits with the other craft details",
+  withEmotion.includes("centered framing, tearful expression with tears in their eyes, natural skin texture"));
 
 const withBackground = promptFor({
   background: { scene: "beach", lighting: "golden-hour" },
 }).prompt;
-
-check("a background change releases the background",
-  !keptText(withBackground).includes("background"));
-check("a background change keeps the pose", keptText(withBackground).includes("pose"));
-check("the replacement scene and its light are explicit",
-  withBackground.includes("Place them on a beach, lit in warm golden-hour sunlight."));
-check("a scene without a lighting change is still a replacement",
-  promptFor({ background: { scene: "library" } }).prompt.includes("Place them in a library."));
-check("a lighting-only change is explicit",
-  promptFor({ background: { lighting: "neon" } }).prompt.includes("Light the scene in colourful neon light."));
-
-/* ── the exact reported case: crying and a different background ──────── */
-
-const reportedSelection = {
-  hair: { style: "short", color: "black" },
-  outfit: { garment: "t-shirt" },
-  accessories: { item: ["sunglasses"] },
-  pose: { pose: "hands-on-hips" },
-  emotion: { emotion: "crying" },
-  background: { scene: "library" },
-};
-const reported = promptFor(reportedSelection, { genderWord: "male" }).prompt;
-
-check("the reported case combines hair and colour",
-  reported.includes("Change their hair to short, neat black hair."));
-check("the reported case includes the clothes", reported.includes("Dress them in a plain t-shirt."));
-check("the reported case includes the accessory", reported.includes("Add sunglasses."));
-check("the reported case includes the pose",
-  reported.includes("Show them standing with their hands on their hips."));
-check("the reported case includes crying",
-  reported.includes("Make them cry with visible tears in their eyes."));
-check("the reported case replaces the background",
-  reported.includes("Place them in a library."));
-check("the reported case never preserves the old background",
-  !reported.includes("Keep the original background"));
-check("the reported case never preserves the old expression",
-  !keptText(reported).includes("facial expression"));
-check("the reported case has no repeated Give them commands",
-  !reported.includes("Give them"));
+check("the light and the scene are one sentence",
+  withBackground.includes("Warm golden-hour sunlight, with a beach behind, out of focus."));
+check("a scene without a light joins the picture",
+  promptFor({ background: { scene: "library" } }).prompt.includes("of a person with a library behind, out of focus."));
+check("a light without a scene stands alone",
+  promptFor({ background: { lighting: "neon" } }).prompt.includes("Colourful neon light."));
 
 /* ── everything at once ──────────────────────────────────────────────── */
 
-const everythingSelection = {
+const everything = promptFor({
   hair: { style: "curly", color: "auburn" },
   outfit: { garment: "leather-jacket", color: "black" },
   shoes: { type: "boots", color: "brown" },
-  accessories: { item: ["glasses", "necklace"], color: "gold" },
   pose: { pose: "kneeling" },
   emotion: { emotion: "smiling" },
   background: { scene: "beach", lighting: "golden-hour" },
-  build: { build: "athletic" },
-};
-const everything = promptFor(everythingSelection, { genderWord: "female" });
+}, { genderWord: "female" });
 
 check("everything at once fits the provider's cap", everything.prompt.length <= 1500);
-check("everything at once leaves no old attributes to keep",
-  !everything.prompt.includes("Keep the original"));
-check("everything at once still protects facial identity",
-  everything.prompt.includes("Preserve their facial structure and skin tone."));
-check("everything at once does not repeat Give them",
+check("everything at once has no repeated Give them",
   !everything.prompt.includes("Give them"));
-check("the build instruction does not repeat the word build",
-  everything.prompt.includes("Change their physique to an athletic build."));
+check("everything at once still has one likeness anchor",
+  everything.prompt.split("as the likeness").length === 2);
+check("everything at once ends with the finish",
+  everything.prompt.endsWith("editorial photography quality."));
+check("everything at once is a caption, not a list of commands",
+  everything.prompt.split(". ").length <= 4);
 
-/* ── the identity claim and its softened form ────────────────────────── */
+/* ── the likeness claim and its softened form ────────────────────────── */
 
-const strongSelection = {
-  hair: { style: "curly", color: "auburn" },
-  pose: { pose: "kneeling" },
-};
-const strong = promptFor(strongSelection, { genderWord: "female" }).prompt;
-const soft = promptFor(strongSelection, {
-  genderWord: "female",
-  identityClaim: false,
-}).prompt;
+const strong = promptFor({ hair: { style: "bob" } }).prompt;
+const soft = promptFor({ hair: { style: "bob" } }, { identityClaim: false }).prompt;
 
-check("the strong opening names the same person",
-  strong.startsWith("Edit the supplied reference photo of the same female person."));
-check("the softened opening drops the same-person claim",
-  soft.startsWith("Edit the supplied reference photo of the female person."));
-check("the softened prompt keeps the changes",
-  soft.includes("Change their hair to thick, bouncy curly auburn red hair.") &&
-  soft.includes("Show them kneeling on one knee."));
-check("the softened prompt keeps facial structure without an identity claim",
-  soft.includes("Preserve their facial structure and skin tone.") &&
-  !soft.includes("Preserve their identity"));
+check("the strong opening claims the likeness",
+  strong.startsWith("Use the person in the attached reference photo as the likeness."));
+check("the softened opening only names the subject",
+  soft.startsWith("Use the person in the attached reference photo as the subject."));
+check("the softened prompt keeps the description",
+  soft.includes("Photorealistic portrait photograph of a person with"));
 check("the stored-prompt softener produces exactly the soft form",
   softenIdentityClaim(strong) === soft);
-check("the two versions have the same frame",
-  promptFor(strongSelection).framing === promptFor(strongSelection, { identityClaim: false }).framing);
-
-const withBuild = promptFor({ build: { build: "athletic" } }).prompt;
-
-check("a build change releases the same-person opening",
-  withBuild.startsWith("Edit the supplied reference photo of the person."));
-check("a build change still protects facial structure",
-  withBuild.includes("Preserve their facial structure and skin tone."));
-check("a build change releases the framing", !keptText(withBuild).includes("framing"));
-check("a pose change keeps the same-person opening",
-  withPose.prompt.startsWith("Edit the supplied reference photo of the same person."));
-check("a hair change keeps the same-person opening",
-  hairOnly.startsWith("Edit the supplied reference photo of the same person."));
-check("a build selection has nothing left to soften",
-  promptFor({ build: { build: "athletic" } }).prompt ===
-  promptFor({ build: { build: "athletic" } }, { identityClaim: false }).prompt);
+check("a prompt with no claim comes back unchanged",
+  softenIdentityClaim(soft) === soft);
 
 /* ── framingForSelection ─────────────────────────────────────────────── */
 
@@ -300,14 +224,13 @@ check("the helper and the builder agree on the frame", (() => {
 
 const withFreeText = promptFor(
   { hair: { style: "bob" } },
-  { customPrompt: "soft evening light" }
+  { customPrompt: "wet styled look" }
 ).prompt;
 
-check("the free text is labelled as additional detail",
-  withFreeText.includes("Additional detail: soft evening light."));
-check("the free text sits after the changes and before the keep-list",
-  withFreeText.indexOf("Change their hair") < withFreeText.indexOf("Additional detail") &&
-  withFreeText.indexOf("Additional detail") < withFreeText.indexOf("Keep the original"));
+check("the free text joins the description",
+  withFreeText.includes("with a sleek chin-length bob, wet styled look"));
+check("the free text does not introduce a label of its own",
+  !withFreeText.includes("Additional detail"));
 
 check("an over-long prompt is refused, not truncated", (() => {
   try {
@@ -317,11 +240,6 @@ check("an over-long prompt is refused, not truncated", (() => {
     return err instanceof PromptTooLongError && err.status === 400;
   }
 })());
-
-check("the gender word is woven into the opening",
-  promptFor({ hair: { style: "bob" } }, { genderWord: "female" }).prompt.startsWith(
-    "Edit the supplied reference photo of the same female person."
-  ));
 
 /* ── hairIdsFor: the row's style and colour columns ──────────────────── */
 

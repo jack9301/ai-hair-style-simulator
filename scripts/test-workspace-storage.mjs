@@ -45,7 +45,6 @@ const complete = {
     background: { scene: "library" },
   },
   customPrompt: "soft window light",
-  enhanceFace: false,
   gender: "female",
   aspectRatio: "3:4",
   resultImageUrl: "/api/creations/image?id=row_123-abc",
@@ -64,7 +63,6 @@ check("the picker selection survives",
   restored?.selection?.background?.scene === "library" &&
   restored?.selection?.emotion?.emotion === "crying");
 check("the free text survives", restored?.customPrompt === complete.customPrompt);
-check("the face-detail toggle survives", restored?.enhanceFace === false);
 check("the gender survives", restored?.gender === "female");
 check("the chosen ratio survives", restored?.aspectRatio === "3:4");
 check("the latest result survives", restored?.resultImageUrl === complete.resultImageUrl);

@@ -3,8 +3,8 @@
 import { useState } from "react";
 import clsx from "clsx";
 import {
-  FaCut, FaTshirt, FaShoePrints, FaGem,
-  FaWalking, FaSmile, FaImage, FaMale, FaCheck,
+  FaCut, FaTshirt, FaShoePrints,
+  FaWalking, FaSmile, FaImage, FaCheck,
 } from "react-icons/fa";
 import { CATEGORIES, MAX_ACCESSORIES } from "@/lib/character-options";
 
@@ -27,11 +27,9 @@ const CATEGORY_ICONS = {
   cut: FaCut,
   shirt: FaTshirt,
   shoe: FaShoePrints,
-  sparkles: FaGem,
   pose: FaWalking,
   emotion: FaSmile,
   background: FaImage,
-  build: FaMale,
 };
 
 /** The two palettes: the Studio's fixed dark zinc, the dashboard's theme. */

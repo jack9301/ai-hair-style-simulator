@@ -72,17 +72,17 @@
 /* ── The shared colour palette ───────────────────────────────────────────── */
 
 /**
- * How many accessories one generation may carry.
+ * How many items one multi-select category may carry.
  *
- * The cap is measured, not guessed: each accessory adds a sentence to the
- * prompt, and six leaves the whole prompt inside the provider's length cap
- * with the full free-text budget. The check is repeated on the server, so a
+ * The cap is measured, not guessed: each item adds a phrase to the prompt,
+ * and six leaves the whole prompt inside the provider's length cap with the
+ * full free-text budget. The check is repeated on the server, so a
  * hand-written request cannot pick more.
  */
 export const MAX_ACCESSORIES = 6;
 
 /**
- * The colours that can be chosen for hair, clothes, shoes and accessories.
+ * The colours that can be chosen for hair, clothes and shoes.
  *
  * One palette for all of them, so "black" means the same thing everywhere
  * and the UI can learn it once.
@@ -301,77 +301,7 @@ export const CATEGORIES = [
     ],
   },
 
-  /* ── 4. Accessories — the only multi-select category ─────────────────── */
-  {
-    id: "accessories",
-    label: "Accessories",
-    icon: "sparkles",
-    summary: "Anything else worn on the body",
-    // Several at once: a hat, glasses and a necklace are not alternatives.
-    multi: true,
-    // The measured cap — see MAX_ACCESSORIES above.
-    maxItems: MAX_ACCESSORIES,
-    // The one option that cannot be combined with the others. Picking "no
-    // accessories" together with a hat would be asking for two different
-    // things, so the server refuses that combination.
-    exclusive: "none",
-    aspects: [
-      {
-        id: "item",
-        label: "Wearing",
-        verb: "Give them {phrase}.",
-        // The one aspect where the user picks a set rather than a single
-        // option.
-        multi: true,
-        options: [
-          // The one way to *remove* what the person is already wearing.
-          // It cannot be picked alongside anything else.
-          { id: "none", label: "No Accessories", prompt: "no accessories" },
-          { id: "beanie", label: "Beanie", prompt: "a knitted beanie" },
-          { id: "flat-cap", label: "Flat Cap", prompt: "a flat cap" },
-          { id: "baseball-cap", label: "Baseball Cap", prompt: "a baseball cap" },
-          { id: "bucket-hat", label: "Bucket Hat", prompt: "a bucket hat" },
-          { id: "fedora", label: "Fedora", prompt: "a fedora hat" },
-          { id: "wide-brim-hat", label: "Wide-Brim Hat", prompt: "a wide-brimmed sun hat" },
-          { id: "headscarf", label: "Headscarf", prompt: "a silk headscarf" },
-          { id: "bandana", label: "Bandana", prompt: "a bandana" },
-          { id: "headphones", label: "Headphones", prompt: "a pair of headphones" },
-          { id: "sunglasses", label: "Sunglasses", prompt: "sunglasses" },
-          { id: "glasses", label: "Glasses", prompt: "a pair of glasses" },
-          { id: "round-glasses", label: "Round Glasses", prompt: "round wire-frame glasses" },
-          { id: "earrings", label: "Earrings", prompt: "small earrings" },
-          { id: "necklace", label: "Necklace", prompt: "a delicate necklace" },
-          { id: "pendant", label: "Pendant", prompt: "a pendant necklace" },
-          { id: "choker", label: "Choker", prompt: "a choker necklace" },
-          { id: "bracelet", label: "Bracelet", prompt: "a slim bracelet" },
-          { id: "watch", label: "Watch", prompt: "a wristwatch" },
-          { id: "ring", label: "Ring", prompt: "a simple ring" },
-          { id: "scarf", label: "Scarf", prompt: "a wrapped scarf" },
-          { id: "tie", label: "Necktie", prompt: "a neatly knotted necktie" },
-          { id: "bow-tie", label: "Bow Tie", prompt: "a bow tie" },
-          { id: "gloves", label: "Gloves", prompt: "a pair of gloves" },
-          { id: "belt", label: "Belt", prompt: "a leather belt" },
-          { id: "backpack", label: "Backpack", prompt: "a small backpack" },
-          { id: "handbag", label: "Handbag", prompt: "a handbag" },
-          { id: "shoulder-bag", label: "Shoulder Bag", prompt: "a shoulder bag" },
-          { id: "socks", label: "Socks", prompt: "plain socks" },
-          { id: "tights", label: "Tights", prompt: "dark tights" },
-          { id: "stockings", label: "Stockings", prompt: "sheer stockings" },
-          { id: "suspenders", label: "Suspenders", prompt: "braces" },
-          { id: "mask", label: "Face Mask", prompt: "a face mask" },
-          { id: "badge", label: "Badge", prompt: "a small badge pinned to their outfit" },
-          { id: "tattoo", label: "Tattoo", prompt: "a visible tattoo" },
-          { id: "piercing", label: "Piercing", prompt: "a small piercing" },
-          { id: "freckles", label: "Freckles", prompt: "visible freckles" },
-          { id: "makeup", label: "Makeup", prompt: "visible makeup" },
-          { id: "nail-polish", label: "Nail Polish", prompt: "painted nails" },
-        ],
-      },
-      colorAspect("color", "Colour", "accessories"),
-    ],
-  },
-
-  /* ── 5. Pose ─────────────────────────────────────────────────────────── */
+  /* ── 4. Pose ─────────────────────────────────────────────────────────── */
   {
     id: "pose",
     label: "Pose",
@@ -418,7 +348,7 @@ export const CATEGORIES = [
     ],
   },
 
-  /* ── 6. Emotion ──────────────────────────────────────────────────────── */
+  /* ── 5. Expression ──────────────────────────────────────────────────────── */
   {
     id: "emotion",
     label: "Expression",
@@ -433,35 +363,35 @@ export const CATEGORIES = [
         verb: "Show them with {phrase}.",
         options: [
           keepOption("Keep their expression"),
-          { id: "neutral", label: "Neutral", prompt: "a calm, neutral expression" },
-          { id: "smiling", label: "Smiling", prompt: "a warm, closed-mouth smile" },
-          { id: "big-smile", label: "Big Smile", prompt: "a broad, joyful smile" },
-          { id: "laughing", label: "Laughing", prompt: "an open, joyful laugh" },
-          { id: "serious", label: "Serious", prompt: "a serious, focused expression" },
-          { id: "sad", label: "Sad", prompt: "a downcast, sad expression" },
-          { id: "crying", label: "Crying", prompt: "a tearful expression with tears in their eyes" },
-          { id: "angry", label: "Angry", prompt: "an angry, tense expression" },
-          { id: "surprised", label: "Surprised", prompt: "a surprised, wide-eyed expression" },
-          { id: "worried", label: "Worried", prompt: "a worried, furrowed-brow expression" },
-          { id: "anxious", label: "Anxious", prompt: "an anxious, tense expression" },
-          { id: "thoughtful", label: "Thoughtful", prompt: "a thoughtful, distant expression" },
-          { id: "confused", label: "Confused", prompt: "a confused, questioning expression" },
-          { id: "disgusted", label: "Disgusted", prompt: "a disgusted expression" },
-          { id: "sleepy", label: "Sleepy", prompt: "a sleepy, drowsy expression" },
-          { id: "tired", label: "Tired", prompt: "a tired, weary expression" },
-          { id: "smug", label: "Smug", prompt: "a smug, self-satisfied expression" },
-          { id: "determined", label: "Determined", prompt: "a determined, resolute expression" },
-          { id: "excited", label: "Excited", prompt: "an excited, bright expression" },
-          { id: "shy", label: "Shy", prompt: "a shy, bashful expression" },
-          { id: "blissful", label: "Blissful", prompt: "a blissful, contented expression" },
-          { id: "focused", label: "Focused", prompt: "a focused, intent expression" },
-          { id: "sceptical", label: "Sceptical", prompt: "a sceptical, raised-eyebrow expression" },
+          { id: "neutral", label: "Neutral", prompt: "calm, neutral expression" },
+          { id: "smiling", label: "Smiling", prompt: "warm, closed-mouth smile" },
+          { id: "big-smile", label: "Big Smile", prompt: "broad, joyful smile" },
+          { id: "laughing", label: "Laughing", prompt: "open, joyful laugh" },
+          { id: "serious", label: "Serious", prompt: "serious, focused expression" },
+          { id: "sad", label: "Sad", prompt: "downcast, sad expression" },
+          { id: "crying", label: "Crying", prompt: "tearful expression with tears in their eyes" },
+          { id: "angry", label: "Angry", prompt: "angry, tense expression" },
+          { id: "surprised", label: "Surprised", prompt: "surprised, wide-eyed expression" },
+          { id: "worried", label: "Worried", prompt: "worried, furrowed-brow expression" },
+          { id: "anxious", label: "Anxious", prompt: "anxious, tense expression" },
+          { id: "thoughtful", label: "Thoughtful", prompt: "thoughtful, distant expression" },
+          { id: "confused", label: "Confused", prompt: "confused, questioning expression" },
+          { id: "disgusted", label: "Disgusted", prompt: "disgusted expression" },
+          { id: "sleepy", label: "Sleepy", prompt: "sleepy, drowsy expression" },
+          { id: "tired", label: "Tired", prompt: "tired, weary expression" },
+          { id: "smug", label: "Smug", prompt: "smug, self-satisfied expression" },
+          { id: "determined", label: "Determined", prompt: "determined, resolute expression" },
+          { id: "excited", label: "Excited", prompt: "excited, bright expression" },
+          { id: "shy", label: "Shy", prompt: "shy, bashful expression" },
+          { id: "blissful", label: "Blissful", prompt: "blissful, contented expression" },
+          { id: "focused", label: "Focused", prompt: "focused, intent expression" },
+          { id: "sceptical", label: "Sceptical", prompt: "sceptical, raised-eyebrow expression" },
         ],
       },
     ],
   },
 
-  /* ── 7. Background ───────────────────────────────────────────────────── */
+  /* ── 6. Background ───────────────────────────────────────────────────── */
   {
     id: "background",
     label: "Background",
@@ -476,36 +406,36 @@ export const CATEGORIES = [
         verb: "Put them {phrase}.",
         options: [
           keepOption("Keep their background"),
-          { id: "studio", label: "Photography Studio", prompt: "in a photography studio" },
-          { id: "plain-white", label: "Plain White", prompt: "against a plain white backdrop" },
-          { id: "gradient", label: "Gradient", prompt: "against a soft gradient backdrop" },
-          { id: "seamless", label: "Seamless Backdrop", prompt: "against a seamless studio backdrop" },
-          { id: "street", label: "City Street", prompt: "on a city street" },
-          { id: "city-night", label: "City at Night", prompt: "on a city street at night" },
-          { id: "rooftop", label: "Rooftop", prompt: "on a city rooftop" },
-          { id: "cafe", label: "Café", prompt: "in a cosy café" },
-          { id: "restaurant", label: "Restaurant", prompt: "in a restaurant" },
-          { id: "office", label: "Office", prompt: "in a modern office" },
-          { id: "bedroom", label: "Bedroom", prompt: "in a bedroom" },
-          { id: "living-room", label: "Living Room", prompt: "in a living room" },
-          { id: "library", label: "Library", prompt: "in a library" },
-          { id: "gym", label: "Gym", prompt: "in a gym" },
-          { id: "park", label: "Park", prompt: "in a park" },
-          { id: "garden", label: "Garden", prompt: "in a garden" },
-          { id: "forest", label: "Forest", prompt: "in a forest" },
-          { id: "mountains", label: "Mountains", prompt: "in front of mountains" },
-          { id: "beach", label: "Beach", prompt: "on a beach" },
-          { id: "desert", label: "Desert", prompt: "in a desert" },
-          { id: "snow", label: "Snowy Field", prompt: "in a snowy field" },
-          { id: "countryside", label: "Countryside", prompt: "in the countryside" },
-          { id: "ruins", label: "Ancient Ruins", prompt: "among ancient ruins" },
-          { id: "castle", label: "Castle Hall", prompt: "in a stone castle hall" },
-          { id: "space", label: "Outer Space", prompt: "against the backdrop of outer space" },
-          { id: "alien", label: "Alien Planet", prompt: "on an alien planet" },
-          { id: "cyberpunk", label: "Neon Cyberpunk", prompt: "on a neon-lit cyberpunk street" },
-          { id: "party", label: "Party", prompt: "at a party" },
-          { id: "subway", label: "Subway Station", prompt: "in a subway station" },
-          { id: "airport", label: "Airport", prompt: "at an airport" },
+          { id: "studio", label: "Photography Studio", prompt: "a photography studio" },
+          { id: "plain-white", label: "Plain White", prompt: "a plain white backdrop" },
+          { id: "gradient", label: "Gradient", prompt: "a soft gradient backdrop" },
+          { id: "seamless", label: "Seamless Backdrop", prompt: "a seamless studio backdrop" },
+          { id: "street", label: "City Street", prompt: "a city street" },
+          { id: "city-night", label: "City at Night", prompt: "a city street at night" },
+          { id: "rooftop", label: "Rooftop", prompt: "a city rooftop" },
+          { id: "cafe", label: "Café", prompt: "a cosy café" },
+          { id: "restaurant", label: "Restaurant", prompt: "a restaurant interior" },
+          { id: "office", label: "Office", prompt: "a modern office" },
+          { id: "bedroom", label: "Bedroom", prompt: "a bedroom" },
+          { id: "living-room", label: "Living Room", prompt: "a living room" },
+          { id: "library", label: "Library", prompt: "a library" },
+          { id: "gym", label: "Gym", prompt: "a gym" },
+          { id: "park", label: "Park", prompt: "a park" },
+          { id: "garden", label: "Garden", prompt: "a garden" },
+          { id: "forest", label: "Forest", prompt: "a forest" },
+          { id: "mountains", label: "Mountains", prompt: "mountains" },
+          { id: "beach", label: "Beach", prompt: "a beach" },
+          { id: "desert", label: "Desert", prompt: "a desert" },
+          { id: "snow", label: "Snowy Field", prompt: "a snowy field" },
+          { id: "countryside", label: "Countryside", prompt: "open countryside" },
+          { id: "ruins", label: "Ancient Ruins", prompt: "ancient ruins" },
+          { id: "castle", label: "Castle Hall", prompt: "a stone castle hall" },
+          { id: "space", label: "Outer Space", prompt: "the vast backdrop of outer space" },
+          { id: "alien", label: "Alien Planet", prompt: "an alien planet" },
+          { id: "cyberpunk", label: "Neon Cyberpunk", prompt: "a neon-lit cyberpunk street" },
+          { id: "party", label: "Party", prompt: "a party" },
+          { id: "subway", label: "Subway Station", prompt: "a subway station" },
+          { id: "airport", label: "Airport", prompt: "an airport" },
         ],
       },
       {
@@ -514,53 +444,17 @@ export const CATEGORIES = [
         verb: "Light them {phrase}.",
         options: [
           keepOption("Keep the original lighting"),
-          { id: "daylight", label: "Natural Daylight", prompt: "in bright natural daylight" },
-          { id: "golden-hour", label: "Golden Hour", prompt: "in warm golden-hour sunlight" },
-          { id: "blue-hour", label: "Blue Hour", prompt: "in the cool blue light of dusk" },
-          { id: "night", label: "Night", prompt: "at night" },
-          { id: "softbox", label: "Studio Softbox", prompt: "in soft studio lighting" },
-          { id: "dramatic", label: "Dramatic Shadows", prompt: "under dramatic, high-contrast lighting" },
-          { id: "neon", label: "Neon", prompt: "in colourful neon light" },
-          { id: "backlit", label: "Backlit", prompt: "in backlight, with light behind them" },
-          { id: "overcast", label: "Overcast", prompt: "under a soft overcast sky" },
-          { id: "candlelight", label: "Candlelight", prompt: "in warm candlelight" },
-          { id: "moonlight", label: "Moonlight", prompt: "in cool moonlight" },
-        ],
-      },
-    ],
-  },
-
-  /* ── 8. Build ────────────────────────────────────────────────────────── */
-  {
-    id: "build",
-    label: "Build",
-    icon: "build",
-    summary: "Their body shape",
-    // Optional, and the one that moves the identity most: a build change is
-    // the closest this comes to asking for a different person.
-    //
-    // It releases the identity claim as well as the framing. "As the same
-    // identity" and "do not redesign them" contradict "give them an athletic
-    // build" — and MiniMax's identity policy is exactly about that. The
-    // measured result: the same prompt with the claim and a build change was
-    // stopped by the provider's safety check, and the same prompt without the
-    // claim came back with a picture.
-    releases: ["framing", "identityClaim"],
-    aspects: [
-      {
-        id: "build",
-        label: "Build",
-        verb: "Give them {phrase}.",
-        options: [
-          keepOption("Keep their build"),
-          { id: "slim", label: "Slim", prompt: "a slimmer build" },
-          { id: "athletic", label: "Athletic", prompt: "an athletic build" },
-          { id: "muscular", label: "Muscular", prompt: "a muscular build" },
-          { id: "curvy", label: "Curvy", prompt: "a curvier figure" },
-          { id: "tall", label: "Tall", prompt: "a tall, long-limbed build" },
-          { id: "petite", label: "Petite", prompt: "a petite build" },
-          { id: "plus-size", label: "Plus Size", prompt: "a fuller build" },
-          { id: "broad", label: "Broad-Shouldered", prompt: "a broad-shouldered build" },
+          { id: "daylight", label: "Natural Daylight", prompt: "bright natural daylight" },
+          { id: "golden-hour", label: "Golden Hour", prompt: "warm golden-hour sunlight" },
+          { id: "blue-hour", label: "Blue Hour", prompt: "the cool blue light of dusk" },
+          { id: "night", label: "Night", prompt: "deep night" },
+          { id: "softbox", label: "Studio Softbox", prompt: "soft studio lighting" },
+          { id: "dramatic", label: "Dramatic Shadows", prompt: "dramatic, high-contrast lighting" },
+          { id: "neon", label: "Neon", prompt: "colourful neon light" },
+          { id: "backlit", label: "Backlit", prompt: "strong backlight" },
+          { id: "overcast", label: "Overcast", prompt: "a soft overcast sky" },
+          { id: "candlelight", label: "Candlelight", prompt: "warm candlelight" },
+          { id: "moonlight", label: "Moonlight", prompt: "cool moonlight" },
         ],
       },
     ],

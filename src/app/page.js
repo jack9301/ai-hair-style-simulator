@@ -11,8 +11,8 @@ import clsx from "clsx";
 import { prepareImageForUpload, detectImageSize, fileToDataUrl } from "../lib/image-prepare";
 import { GENDERS } from "@/lib/hairstyle-options";
 import { optionById } from "@/lib/character-options";
-import { validateSelection, framingForSelection } from "@/lib/character-prompt";
-import { PROVIDER_CAPABILITIES } from "@/lib/ai/capabilities";
+import { validateSelection, buildCharacterPrompt, framingForSelection } from "@/lib/character-prompt";
+import { FALLBACK_ASPECT_RATIOS, FALLBACK_PROMPT_MAX_LENGTH } from "@/lib/ai/capabilities";
 import {
   emptyWorkspaceSnapshot,
   loadWorkspaceSnapshot,
@@ -49,7 +49,7 @@ const DEFAULT_SELECTION = { hair: { style: "short", color: "black" } };
  * is the fallback for the moment before that answer arrives, and for the
  * case where it never does.
  */
-const FALLBACK_RATIOS = PROVIDER_CAPABILITIES.minimax.aspectRatios;
+const FALLBACK_RATIOS = FALLBACK_ASPECT_RATIOS;
 
 /**
  * The shape of a picture, as the picker would name it.
@@ -129,12 +129,14 @@ export default function StudioPage() {
   // the saved preference — and then the built-in default — show through.
   const [pickedSelection, setPickedSelection] = useState(null);
   const [customPrompt, setCustomPrompt] = useState("");
-  const [enhanceFace, setEnhanceFace] = useState(true);
   // The ratio the finished picture should have. Empty means "follow the
   // photo", which is what the app has always done.
   const [aspectRatio, setAspectRatio] = useState("");
   // The ratios the active provider accepts, asked of the server.
   const [providerRatios, setProviderRatios] = useState(FALLBACK_RATIOS);
+  const [providerPromptMaxLength, setProviderPromptMaxLength] = useState(
+    FALLBACK_PROMPT_MAX_LENGTH
+  );
   // The size of the photo that was uploaded, and of the picture that came
   // back — so each preview can be shown at its own shape rather than in a
   // box that crops it.
@@ -189,7 +191,6 @@ export default function StudioPage() {
       setSourceSize(restored.sourceSize);
       setPickedSelection(restored.selection);
       setCustomPrompt(restored.customPrompt);
-      setEnhanceFace(restored.enhanceFace);
       setGender(restored.gender);
       setAspectRatio(restored.aspectRatio);
       setResultImageUrl(restored.resultImageUrl);
@@ -220,7 +221,6 @@ export default function StudioPage() {
         sourceSize,
         selection: pickedSelection,
         customPrompt,
-        enhanceFace,
         gender,
         aspectRatio,
         resultImageUrl,
@@ -236,7 +236,6 @@ export default function StudioPage() {
     sourceSize,
     pickedSelection,
     customPrompt,
-    enhanceFace,
     gender,
     aspectRatio,
     resultImageUrl,
@@ -297,6 +296,9 @@ export default function StudioPage() {
         if (Array.isArray(data.aspectRatios) && data.aspectRatios.length > 0) {
           setProviderRatios(data.aspectRatios);
         }
+        if (Number.isFinite(data.promptMaxLength) && data.promptMaxLength > 0) {
+          setProviderPromptMaxLength(data.promptMaxLength);
+        }
       } catch {
         // The fallback list stays.
       }
@@ -344,6 +346,24 @@ export default function StudioPage() {
     readLegacyHair(session?.user?.preferredStyle, session?.user?.preferredColor);
 
   const selection = pickedSelection ?? savedSelection ?? DEFAULT_SELECTION;
+
+  // The same additional detail, in the same order, is used by the live
+  // preview and by the request below. The user therefore sees the instruction
+  // that will actually be sent, including the face-detail enhancement.
+  const additionalDetail = customPrompt.trim();
+
+  let livePrompt = "";
+  let livePromptError = "";
+  try {
+    livePrompt = buildCharacterPrompt({
+      selection,
+      genderWord: gender === "unisex" ? "" : gender,
+      customPrompt: additionalDetail,
+      maxPromptLength: providerPromptMaxLength,
+    }).prompt;
+  } catch (err) {
+    livePromptError = err.message || "The current options cannot be turned into a prompt.";
+  }
 
   // The frame the chosen options ask for — a full-body pose needs a taller
   // picture than a headshot. The ratio picker shows this next to the
@@ -467,14 +487,7 @@ export default function StudioPage() {
           // The shape the user asked for. Empty means "the shape of the
           // photo", which the server works out for itself.
           aspectRatio: aspectRatio || null,
-          customPrompt: [
-            customPrompt.trim(),
-            enhanceFace
-              ? "highly detailed, realistic skin texture, beautiful studio lighting"
-              : "",
-          ]
-            .filter(Boolean)
-            .join(", ")
+          customPrompt: additionalDetail
         })
       });
 
@@ -763,7 +776,7 @@ export default function StudioPage() {
             <p className="text-[9px] text-zinc-500 font-bold mb-3">
               The shape of the finished picture. &quot;Auto&quot; keeps the shape of your photo.
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-2 max-h-[260px] overflow-y-auto pr-1">
               <button
                 type="button"
                 onClick={() => setAspectRatio("")}
@@ -816,37 +829,39 @@ export default function StudioPage() {
             )}
           </div>
 
-          {/* Face Details Toggle */}
-          <div className="flex items-center justify-between p-3 bg-zinc-950 border border-zinc-800 rounded-lg">
-            <div>
-              <span className="text-xs font-extrabold text-white block">Optimize Face Details</span>
-              <span className="text-[9px] text-zinc-400">Maintains high facial photorealism</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setEnhanceFace(!enhanceFace)}
-              className={clsx(
-                "relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none",
-                enhanceFace ? "bg-violet-600" : "bg-zinc-850"
-              )}
-            >
-              <span
-                className={clsx(
-                  "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out",
-                  enhanceFace ? "translate-x-5" : "translate-x-0"
-                )}
-              />
-            </button>
-          </div>
-
-          {/* 5. Custom Prompt Instructions */}
+          {/* 5. The exact prompt, live */}
           <div>
-            <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider mb-2">
-              5. Custom / Additional Styling (Optional)
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <label className="block text-[10px] font-black text-zinc-300 uppercase tracking-wider">
+                5. Live Generation Prompt
+              </label>
+              <span className="text-[9px] font-bold text-zinc-500 tabular-nums">
+                {livePrompt.length} / {providerPromptMaxLength}
+              </span>
+            </div>
+            <p className="text-[9px] text-zinc-500 font-bold mb-2">
+              This is the exact instruction sent to the image provider. It updates as you change the options.
+            </p>
+            <pre className="w-full max-h-52 overflow-y-auto whitespace-pre-wrap select-text bg-zinc-950 border border-violet-900/50 rounded-lg px-3 py-2.5 text-[11px] leading-relaxed font-medium text-zinc-200">
+              {livePrompt}
+            </pre>
+            {livePromptError && (
+              <p className="mt-2 text-[10px] font-bold text-red-400">
+                {livePromptError}
+              </p>
+            )}
+
+            <label
+              htmlFor="additional-styling"
+              className="block text-[9px] font-black text-zinc-400 uppercase tracking-wider mt-3 mb-1.5"
+            >
+              Additional styling (optional)
             </label>
             <textarea
+              id="additional-styling"
               value={customPrompt}
               onChange={(e) => setCustomPrompt(e.target.value)}
+              maxLength={500}
               rows={2}
               className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2.5 text-xs font-medium text-white placeholder-zinc-600 focus:outline-none focus:ring-1 focus:ring-violet-500/50 resize-none transition-all"
               placeholder="Extra detail on top of your picks, e.g. wet styled look, soft evening light..."
@@ -859,7 +874,7 @@ export default function StudioPage() {
         <div className="p-5 border-t border-zinc-800 bg-zinc-900 flex-shrink-0 space-y-3">
           <button
             onClick={handleGenerate}
-            disabled={generatingStatus === "generating" || isUploading}
+            disabled={generatingStatus === "generating" || isUploading || Boolean(livePromptError)}
             className="w-full bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white rounded-lg py-3.5 text-xs font-black flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer shadow-lg shadow-violet-500/10 active:scale-[0.99]"
           >
             {generatingStatus === "generating" ? (

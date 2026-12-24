@@ -27,7 +27,6 @@ export function emptyWorkspaceSnapshot() {
     sourceSize: null,
     selection: null,
     customPrompt: "",
-    enhanceFace: true,
     gender: "unisex",
     aspectRatio: "",
     resultImageUrl: "",
@@ -90,7 +89,6 @@ export function sanitizeWorkspaceSnapshot(value, ratios = []) {
       typeof value.customPrompt === "string"
         ? value.customPrompt.slice(0, MAX_CUSTOM_PROMPT_LENGTH)
         : "",
-    enhanceFace: typeof value.enhanceFace === "boolean" ? value.enhanceFace : true,
     gender: ["male", "female", "unisex"].includes(value.gender)
       ? value.gender
       : "unisex",

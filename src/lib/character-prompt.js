@@ -4,20 +4,19 @@
 // shaped like `{ hair: { style: "curly", color: "auburn" } }`. This module is
 // the only place that knows how to read one: it checks that every id exists
 // in the catalogue, refuses the combinations the catalogue forbids, and then
-// renders the selection into the sentences MiniMax is given.
+// renders the selection into the description of the finished photograph.
 //
 // Why the server renders the prompt rather than trusting the client's words:
 // a client could otherwise write any instruction it liked. With the ids
 // rendered here, the worst a hand-written request can do is pick a valid
 // option.
 //
-// The keep-list is derived, never fixed. A category the user changed
-// *releases* the parts of the reference photo it is allowed to change — the
-// pose releases the pose, the expression releases the expression — and the
-// clauses that survive are the ones the prompt asks the provider to keep. A
-// fixed keep-list would contradict the request the moment a pose or a
-// background was chosen. The face is not releasable: it is the identity the
-// whole reference is for.
+// The prompt is a caption, not a list of commands. It says who the person is
+// (the reference photo is the likeness), what the picture shows, where the
+// light and the scene are, and how the photograph was made. Nothing the user
+// did not choose is described, which is how the reference photo's own version
+// of it survives — and there is therefore nothing in the prompt that can
+// contradict the reference.
 //
 // Safe to import from the browser and the server. No environment variables,
 // no config: the prompt cap is passed in, because it belongs to the provider.
@@ -26,23 +25,20 @@ import {
   CATEGORIES,
   categoryById,
   optionById,
-  PRESERVE_CLAUSES,
-  IDENTITY_CLAUSE,
-  IDENTITY_CLAIM_CLAUSE,
   MAX_ACCESSORIES,
 } from "./character-options";
 
 /**
  * The assembled prompt did not fit the provider's cap.
  *
- * This is a 400, not a silent truncation: a truncated prompt loses the
- * keep-list off the end, which is the worst possible place to lose it.
+ * This is a 400, not a silent truncation: a truncated prompt loses the end
+ * of the description, which is where the photographic quality sits.
  */
 export class PromptTooLongError extends Error {
   constructor(length, maxLength) {
     super(
       `The selected options make too long a prompt for the image provider ` +
-        `(${length} characters; the limit is ${maxLength}). Remove an accessory or shorten the additional detail.`
+        `(${length} characters; the limit is ${maxLength}). Remove an option or shorten the additional detail.`
     );
     this.name = "PromptTooLongError";
     this.status = 400;
@@ -195,11 +191,6 @@ export function framingForSelection(selection) {
  *
  * Throws `PromptTooLongError` when the assembled prompt does not fit.
  */
-/** Join phrases as readable English: "a, b and c". */
-function joinWords(items) {
-  if (items.length <= 1) return items[0] || "";
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
 
 /** Read one single-select option, ignoring "keep as it is". */
 function chosenOption(categoryId, aspectId, chosen) {
@@ -217,116 +208,86 @@ function colourWord(option, noun) {
     : option.prompt;
 }
 
-/**
- * Turn one category into natural edit instructions.
- *
- * The old renderer put every aspect through the same "Give them …" template.
- * That was easy to generate but poor instruction prose: hair and its colour
- * became two sentences, three accessories became three more, and the result
- * read like a list of commands fighting for attention. Each category now
- * composes its own aspects into one instruction, with a verb that says what
- * kind of edit it is.
- */
-function renderCategoryChanges(categoryId, chosen) {
-  if (categoryId === "hair") {
-    const style = chosenOption("hair", "style", chosen);
-    const colour = chosenOption("hair", "color", chosen);
+/** The hair, as one phrase: "thick, bouncy curly auburn red hair". */
+function hairPhrase(chosen) {
+  const style = chosenOption("hair", "style", chosen);
+  const colour = chosenOption("hair", "color", chosen);
 
-    // Colouring a shaved head would ask for hair that is not there.
-    if (style?.id === "bald") return [`Change their hair to ${style.prompt}.`];
-
-    if (style && colour) {
-      const colourText = colourWord(colour, "hair");
-      const description = style.prompt.includes("hair")
-        ? style.prompt.replace("hair", `${colourText} hair`)
-        : `${style.prompt} in ${colourText}`;
-      return [`Change their hair to ${description}.`];
-    }
-    if (style) return [`Change their hair to ${style.prompt}.`];
-    if (colour) return [`Change their hair colour to ${colourWord(colour, "hair")}.`];
-    return [];
+  // Colouring a shaved head would ask for hair that is not there.
+  if (style?.id === "bald") return style.prompt;
+  if (style && colour) {
+    const colourText = colourWord(colour, "hair");
+    return style.prompt.includes("hair")
+      ? style.prompt.replace("hair", `${colourText} hair`)
+      : `${style.prompt} in ${colourText}`;
   }
-
-  if (categoryId === "outfit") {
-    const garment = chosenOption("outfit", "garment", chosen);
-    const colour = chosenOption("outfit", "color", chosen);
-    const colourText = colour ? ` in ${colourWord(colour, "clothes")}` : "";
-    if (garment) return [`Dress them in ${garment.prompt}${colourText}.`];
-    if (colour) return [`Make their clothes ${colourWord(colour, "clothes")}.`];
-    return [];
-  }
-
-  if (categoryId === "shoes") {
-    const shoes = chosenOption("shoes", "type", chosen);
-    const colour = chosenOption("shoes", "color", chosen);
-    const colourText = colour ? ` in ${colourWord(colour, "shoes")}` : "";
-    if (shoes) return [`Put them in ${shoes.prompt}${colourText}.`];
-    if (colour) return [`Make their shoes ${colourWord(colour, "shoes")}.`];
-    return [];
-  }
-
-  if (categoryId === "accessories") {
-    const ids = Array.isArray(chosen?.item) ? chosen.item : [];
-    const items = ids
-      .map((id) => optionById("accessories", "item", id))
-      .filter((option) => option && option.prompt !== null);
-    const colour = chosenOption("accessories", "color", chosen);
-    const colourText = colour ? ` in ${colourWord(colour, "accessories")}` : "";
-
-    if (items.some((option) => option.id === "none")) {
-      return ["Remove all accessories."];
-    }
-    if (items.length > 0) {
-      return [`Add ${joinWords(items.map((option) => option.prompt))}${colourText}.`];
-    }
-    if (colour) return [`Make their accessories ${colourWord(colour, "accessories")}.`];
-    return [];
-  }
-
-  if (categoryId === "pose") {
-    const pose = chosenOption("pose", "pose", chosen);
-    return pose ? [`Show them ${pose.prompt}.`] : [];
-  }
-
-  if (categoryId === "emotion") {
-    const emotion = chosenOption("emotion", "emotion", chosen);
-    if (!emotion) return [];
-
-    // Say what the face should do, rather than "change their expression to a
-    // tearful expression". Crying in particular has to be unmistakable: an
-    // identity-preservation clause must not be able to read as "keep the
-    // original expression".
-    if (emotion.id === "crying") {
-      return ["Make them cry with visible tears in their eyes."];
-    }
-    if (emotion.prompt.includes("expression")) {
-      const description = emotion.prompt
-        .replace(/^(?:a|an) /, "")
-        .replace(/\s+expression\b/, "");
-      return [`Make them look ${description}.`];
-    }
-    return [`Show them with ${emotion.prompt}.`];
-  }
-
-  if (categoryId === "background") {
-    const scene = chosenOption("background", "scene", chosen);
-    const lighting = chosenOption("background", "lighting", chosen);
-    if (scene && lighting) {
-      return [`Place them ${scene.prompt}, lit ${lighting.prompt}.`];
-    }
-    if (scene) return [`Place them ${scene.prompt}.`];
-    if (lighting) return [`Light the scene ${lighting.prompt}.`];
-    return [];
-  }
-
-  if (categoryId === "build") {
-    const build = chosenOption("build", "build", chosen);
-    return build ? [`Change their physique to ${build.prompt}.`] : [];
-  }
-
-  return [];
+  if (style) return style.prompt;
+  if (colour) return `${colourWord(colour, "hair")} hair`;
+  return "";
 }
 
+/** The clothes, as one phrase: "a plain t-shirt in black". */
+function outfitPhrase(chosen) {
+  const garment = chosenOption("outfit", "garment", chosen);
+  const colour = chosenOption("outfit", "color", chosen);
+  if (garment) {
+    const colourText = colour ? ` in ${colourWord(colour, "clothes")}` : "";
+    return `${garment.prompt}${colourText}`;
+  }
+  if (colour) return `${colourWord(colour, "clothes")} clothes`;
+  return "";
+}
+
+/** The shoes, as one phrase: "leather boots in brown". */
+function shoesPhrase(chosen) {
+  const shoes = chosenOption("shoes", "type", chosen);
+  const colour = chosenOption("shoes", "color", chosen);
+  if (shoes) {
+    const colourText = colour ? ` in ${colourWord(colour, "shoes")}` : "";
+    return `${shoes.prompt}${colourText}`;
+  }
+  if (colour) return `${colourWord(colour, "shoes")} shoes`;
+  return "";
+}
+
+/** The words for how the picture is composed, by the frame it needs. */
+const CRAFT = {
+  portrait: {
+    composition: "Head-and-shoulders composition",
+    lens: "85mm lens",
+    depth: "shallow depth of field",
+  },
+  "half-body": {
+    composition: "Waist-up composition",
+    lens: "50mm lens",
+    depth: "shallow depth of field",
+  },
+  "full-body": {
+    composition: "Full-body composition",
+    lens: "35mm lens",
+    depth: "deep depth of field",
+  },
+};
+
+/**
+ * Turn a validated selection into the instruction the provider reads.
+ *
+ * The prompt is written as a description of the finished photograph rather
+ * than as a list of commands, because that is what the provider reads best:
+ * "a woman with long straight black hair, wearing a plain t-shirt" tells it
+ * what the picture should contain, where "Give them a plain t-shirt" tells it
+ * what to do and leaves everything else to be guessed.
+ *
+ * The shape follows a photographic caption:
+ *
+ *   1. who the person is — the reference photo is the likeness;
+ *   2. what the picture shows — medium, subject, appearance, pose;
+ *   3. where the light and the scene are;
+ *   4. how it was made — composition, framing, expression, texture, lens.
+ *
+ * Anything the user did not choose is simply not described, which is how the
+ * reference photo's own version of it survives.
+ */
 export function buildCharacterPrompt({
   selection,
   genderWord = "",
@@ -334,55 +295,95 @@ export function buildCharacterPrompt({
   maxPromptLength = DEFAULT_MAX_PROMPT_LENGTH,
   identityClaim = true,
 } = {}) {
-  const changes = [];
-  const released = new Set();
-
-  for (const category of CATEGORIES) {
-    const chosen = selection?.[category.id];
-    if (!chosen) continue;
-
-    const categoryChanges = renderCategoryChanges(category.id, chosen);
-    if (categoryChanges.length === 0) continue;
-
-    changes.push(...categoryChanges);
-    for (const clause of category.releases || []) released.add(clause);
-  }
+  const chosen = selection || {};
 
   // The widest frame any chosen option asks for — the same answer the
   // Studio shows the user next to the ratio picker.
   const framing = framingForSelection(selection);
+  const craft = CRAFT[framing] || CRAFT.portrait;
 
-  const keeps = Object.entries(PRESERVE_CLAUSES)
-    .filter(([clause]) => !released.has(clause))
-    .map(([, phrase]) => phrase);
+  // 1. The likeness.
+  //
+  // The reference photo is the person. Saying so first is what makes the
+  // face survive, and saying it softly enough for the provider to accept is
+  // what the retry's weaker form is for.
+  const likeness = identityClaim
+    ? "Use the person in the attached reference photo as the likeness."
+    : "Use the person in the attached reference photo as the subject.";
 
-  // A body change releases the identity claim: asking for a different build
-  // and insisting that nothing about the person may change is contradictory.
-  // The retry can also request the softer version after a provider refusal.
-  const claimsIdentity =
-    identityClaim && !released.has(IDENTITY_CLAIM_CLAUSE);
-  const subject = genderWord ? `${genderWord} person` : "person";
+  // 2. The subject.
+  const subject =
+    genderWord === "female"
+      ? "a woman"
+      : genderWord === "male"
+        ? "a man"
+        : "a person";
 
-  const identityLead = claimsIdentity
-    ? `Edit the supplied reference photo of the same ${subject}.`
-    : `Edit the supplied reference photo of the ${subject}.`;
+  const medium = framing === "full-body" ? "full-body" : "portrait";
 
-  const preservation = claimsIdentity
-    ? IDENTITY_CLAUSE
-    : "Preserve their facial structure and skin tone.";
+  const appearance = [];
+  const hair = hairPhrase(chosen.hair);
+  const outfit = outfitPhrase(chosen.outfit);
+  const shoes = shoesPhrase(chosen.shoes);
+  const pose = chosenOption("pose", "pose", chosen.pose);
+  const emotion = chosenOption("emotion", "emotion", chosen.emotion);
+  const scene = chosenOption("background", "scene", chosen.background);
+  const lighting = chosenOption("background", "lighting", chosen.background);
 
-  const detail = customPrompt
-    ? `Additional detail: ${customPrompt.trim()}${/[.!?]$/.test(customPrompt.trim()) ? "" : "."}`
+  if (hair) appearance.push(`with ${hair}`);
+  if (outfit) {
+    // The shoes join the clothes: "wearing a plain t-shirt with sneakers".
+    // Two separate "wearing" phrases in one sentence read badly.
+    appearance.push(shoes ? `wearing ${outfit} with ${shoes}` : `wearing ${outfit}`);
+  } else if (shoes) {
+    appearance.push(`wearing ${shoes}`);
+  }
+  if (pose) appearance.push(pose.prompt);
+
+  const detail = customPrompt.trim().replace(/[.\s]+$/, "");
+  if (detail) appearance.push(detail);
+
+  // 3. The light and the scene.
+  //
+  // The scene belongs with the light: "warm golden-hour sunlight, with a
+  // city street behind". Without a light to lead it, it reads better as one
+  // more thing about the picture — "of a man with a library behind".
+  const setting = [];
+  if (lighting) setting.push(lighting.prompt);
+  if (scene) {
+    const sceneFragment = `with ${scene.prompt} behind, out of focus`;
+    if (lighting) {
+      setting.push(sceneFragment);
+    } else {
+      appearance.push(sceneFragment);
+    }
+  }
+
+  // The subject and its first attribute read as one phrase — "a woman with
+  // long straight black hair" — so there is no comma between them. The rest
+  // of the attributes are separated, because they are separate things.
+  const subjectSentence = appearance.length
+    ? `Photorealistic ${medium} photograph of ${subject} ${appearance[0]}${
+        appearance.length > 1 ? `, ${appearance.slice(1).join(", ")}` : ""
+      }.`
+    : `Photorealistic ${medium} photograph of ${subject}.`;
+
+  const settingSentence = setting.length
+    ? `${setting.join(", ")}.`.replace(/^([a-z])/, (letter) => letter.toUpperCase())
     : "";
 
+  // 4. How the picture was made.
+  const craftList = [craft.composition, "centered framing"];
+  if (emotion) craftList.push(emotion.prompt);
+  craftList.push("natural skin texture", craft.lens, craft.depth);
+  craftList.push("editorial photography quality");
+  const craftSentence = `${craftList.join(", ")}.`;
+
   const prompt = [
-    identityLead,
-    ...changes,
-    detail,
-    // One preservation sentence, not six repetitions of "Keep the same …".
-    keeps.length ? `Keep the original ${joinWords(keeps)}.` : "",
-    preservation,
-    "Leave every unrequested detail unchanged.",
+    likeness,
+    subjectSentence,
+    settingSentence,
+    craftSentence,
   ]
     .filter(Boolean)
     .join(" ");
@@ -395,42 +396,27 @@ export function buildCharacterPrompt({
 }
 
 /**
- * The same prompt without the identity claim.
+ * The same prompt with the likeness claim softened.
  *
- * The claim is two sentences at the head of the prompt — the one that calls
- * the reference the same identity, and the one that refuses to redesign
- * them. They are removed here by their exact text, because the builder
- * writes them and the builder is the only thing that writes them.
+ * The claim is the first sentence — the one that calls the reference photo
+ * the person's likeness. MiniMax has an identity policy, and its own answer
+ * to a prompt that claims an identity it does not like is to take the claim
+ * out and try again. The softened form still points at the reference photo,
+ * so the face is still what it is being asked to keep.
  *
  * This exists for the case where the prompt is already on a row and cannot
  * be built again: the attempt that works on a stored row has the finished
- * prompt, not the selection that produced it, and the provider's own answer
- * to an identity-policy refusal is to take the claim out.
+ * prompt, not the selection that produced it.
  *
  * A prompt that does not carry the claim comes back unchanged.
  */
 export function softenIdentityClaim(prompt) {
   if (typeof prompt !== "string" || !prompt) return prompt;
 
-  let softened = prompt
-    // The current opening.
-    .replace(
-      /Edit the supplied reference photo of the same ((?:[a-z]+ )?)person\./,
-      "Edit the supplied reference photo of the $1person."
-    )
-    // Rows written by the previous prompt shape.
-    .replace(
-      /Use the ((?:[a-z]+ )?)person in the reference photo as the same identity\. /,
-      "Use the $1person in the reference photo as the subject of this picture. "
-    )
-    .replace("Do not redesign them or create a similar-looking new person. ", "");
-
-  softened = softened.replace(
-    "Preserve their identity, facial structure and skin tone.",
-    "Preserve their facial structure and skin tone."
+  return prompt.replace(
+    "Use the person in the attached reference photo as the likeness.",
+    "Use the person in the attached reference photo as the subject."
   );
-
-  return softened;
 }
 
 /**

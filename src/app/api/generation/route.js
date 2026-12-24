@@ -74,7 +74,7 @@ export async function POST(req) {
       typeof customPrompt === "string" ? customPrompt.slice(0, MAX_PROMPT_LENGTH) : "";
 
     // A request may carry the full character selection — hair, clothes,
-    // shoes, accessories, pose, expression, background, build — instead of
+    // shoes, pose, expression, background — instead of
     // just a style and a colour. The ids are checked against the catalogue
     // before they touch anything, and every failure is a 400 that costs no
     // credits. The client sends ids only; the prompt fragments are rendered
@@ -123,20 +123,24 @@ export async function POST(req) {
       const cleanColorLegacy = colorName || "black";
       cleanStyle = cleanStyleLegacy;
       cleanColor = cleanColorLegacy;
-      const userPrompt = trimmedPrompt
-        ? ` Additional detail: ${trimmedPrompt}.`
-        : "";
+      const userPrompt = trimmedPrompt ? `, ${trimmedPrompt}` : "";
 
-      // Keep the legacy hair-only path in the same direct edit language as
-      // the full character builder. It describes an edit to the supplied
-      // photo, not a new portrait, and it does not repeat a keep instruction
-      // for every attribute.
+      // The hair-only path, written in the same photographic-caption shape as
+      // the full character builder, so a request that carries no selection
+      // still reads like one that does.
+      const subject =
+        genderWord === "female"
+          ? "a woman"
+          : genderWord === "male"
+            ? "a man"
+            : "a person";
+
       cleanPrompt =
-        `Edit the supplied reference photo of the same ${genderWord ? `${genderWord} ` : ""}person. ` +
-        `Change their hair to a ${cleanColorLegacy} ${cleanStyleLegacy} hairstyle, replacing their current hair completely.` +
-        `${userPrompt} ` +
-        "Keep the original head position, camera angle, pose, facial expression, framing and background. " +
-        "Preserve their identity, facial structure and skin tone. Leave every unrequested detail unchanged.";
+        "Use the person in the attached reference photo as the likeness. " +
+        `Photorealistic portrait photograph of ${subject} with ${cleanColorLegacy} ${cleanStyleLegacy} hair` +
+        `${userPrompt}. ` +
+        "Head-and-shoulders composition, centered framing, natural skin texture, " +
+        "85mm lens, shallow depth of field, editorial photography quality.";
     }
 
     // The shape of the result follows the shape of the photo, so the provider
