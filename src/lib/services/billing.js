@@ -286,7 +286,20 @@ export const BillingService = {
     };
 
     const session = await stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
+      // Which payment methods the customer may use is decided by the Stripe
+      // Dashboard, not here.
+      //
+      // This used to ask for `payment_method_types: ["card"]`, and that is
+      // the whole reason the checkout page offered a card and nothing else:
+      // the list is an allowlist, so it excluded PayPal, Link and every
+      // other method the account has switched on — including the European
+      // ones Stripe had already marked active.
+      //
+      // Leaving the parameter off lets Checkout show the methods enabled on
+      // the account, filtered for the customer and the currency. It also
+      // keeps working: Stripe has deprecated `payment_method_types` and
+      // since removed it from the API, so on a newer API version this
+      // request would fail every purchase with a 400.
       line_items: [
         {
           price_data: {

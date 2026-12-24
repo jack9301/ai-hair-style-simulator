@@ -173,6 +173,15 @@ console.log("The checkout it starts");
   check("the session names the account", captured.client_reference_id, "u1");
   check("the metadata names the pack", captured.metadata.planId, "basic");
   check("the metadata names the credits", captured.metadata.credits, "1000");
+  // The payment methods are the Dashboard's business. Pinning them here is
+  // what made the checkout page offer a card and nothing else — and Stripe
+  // has since removed `payment_method_types` from the API, so pinning it
+  // would fail every purchase outright on a newer API version.
+  check(
+    "the checkout does not pin the payment methods",
+    "payment_method_types" in captured,
+    false
+  );
   check(
     "the payment intent carries the same metadata",
     captured.payment_intent_data.metadata.userId,

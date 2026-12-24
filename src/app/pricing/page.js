@@ -120,7 +120,8 @@ export default function Pricing() {
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">
                 Payments on this deployment are running in Stripe&apos;s test
-                mode. No real money is charged and no card details are stored.
+                mode. No real money is charged and no payment details are
+                stored.
               </p>
             </div>
           )}
