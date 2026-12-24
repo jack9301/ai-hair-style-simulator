@@ -1,6 +1,6 @@
 import Stripe from "stripe";
 import config from "./config";
-import { isStripeConfigured, stripeKeyMode } from "./secrets";
+import { looksLikePlaceholder } from "./secrets";
 
 /**
  * Thrown when this deployment cannot take a payment at all.
@@ -18,15 +18,32 @@ export class StripeConfigurationError extends Error {
 }
 
 /**
- * Which Stripe account this deployment talks to: "live", "test" or "unset".
+ * The key this server will actually charge with.
  *
- * Worth exporting: the checkout button can tell the customer whether they
- * are about to pay real money or take part in a rehearsal, and the billing
- * screen can say so too.
+ * It comes from the config module, which read the environment once, when it
+ * was first loaded. A server that has been running since before the key
+ * changed keeps the old one — so this is deliberately the *snapshot*, not a
+ * fresh read of `process.env`. The two can disagree, and when they do the
+ * server believes it is live while it is charging in test mode.
  */
-export const stripeMode = stripeKeyMode();
-
 const secretKey = (config.stripe.secretKey || "").trim();
+
+/**
+ * Which Stripe account this deployment talks to.
+ *
+ * "live"   — `sk_live_…`. Real money moves.
+ * "test"   — `sk_test_…`. Stripe is in test mode; no money moves.
+ * "unset"  — no key at all.
+ * "placeholder" — the shipped sample value.
+ * "other"  — something is set, but it is not a Stripe secret key.
+ */
+export const stripeMode = (() => {
+  if (!secretKey) return "unset";
+  if (looksLikePlaceholder(secretKey)) return "placeholder";
+  if (secretKey.startsWith("sk_live_")) return "live";
+  if (secretKey.startsWith("sk_test_")) return "test";
+  return "other";
+})();
 
 /**
  * The Stripe client.
@@ -46,10 +63,13 @@ export const stripe = new Stripe(
 /**
  * Throw unless this deployment can actually take a payment.
  *
+ * It asks about the key the client holds rather than about the environment,
+ * so that a server holding a stale key is told the truth.
+ *
  * @returns {string} the secret key, for the caller to use
  */
 export function assertStripeConfigured() {
-  if (!isStripeConfigured()) {
+  if (stripeMode !== "live" && stripeMode !== "test") {
     throw new StripeConfigurationError();
   }
   return secretKey;

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { stripeKeyMode, isStripeConfigured } from "@/lib/secrets";
+import { stripeMode } from "@/lib/stripe";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,5 +25,14 @@ export async function GET() {
     configured: isStripeConfigured(),
     // True when the credits will actually be granted once the money arrives.
     creditsWillBeGranted: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
+    // The mode of the key the Stripe client was actually built with.
+    //
+    // This is not the same as `mode` above, and the difference matters. A
+    // running server keeps the key it was given when it started: `mode` is
+    // read from the environment now, `clientMode` was read when the module
+    // was first loaded. A server that has been running since before the
+    // key changed reports `mode: "live"` and `clientMode: "test"` — and it
+    // then creates test-mode checkout sessions while believing it is live.
+    clientMode: stripeMode,
   });
 }
