@@ -4,6 +4,7 @@ import {
   BillingService,
   InvalidPlanError,
 } from "@/lib/services/billing";
+import { StripeConfigurationError } from "@/lib/stripe";
 import config from "@/lib/config";
 
 // Stripe SDK relies on Node APIs (crypto, http) under the hood; pin to Node runtime.
@@ -36,6 +37,18 @@ export async function POST(req) {
     if (error instanceof InvalidPlanError) {
       return NextResponse.json({ error: "Invalid plan selected" }, { status: 400 });
     }
+
+    // Stripe is not configured on this deployment. Nothing about the
+    // customer is wrong, so the message must not ask them to try another
+    // card — and the status has to say "not ready", not "broken".
+    if (error instanceof StripeConfigurationError) {
+      console.error("[CHECKOUT] Stripe is not configured on this deployment.");
+      return NextResponse.json(
+        { error: "Payments are not available right now. Please try again later." },
+        { status: 503 }
+      );
+    }
+
     // The raw error message can contain Stripe internals — log it, don't forward it.
     console.error("Checkout route error:", error);
     return NextResponse.json(

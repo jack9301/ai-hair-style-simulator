@@ -6,7 +6,11 @@ const config = {
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
     },
     secret: process.env.NEXTAUTH_SECRET,
-    url: process.env.NEXTAUTH_URL || "http://localhost:3000",
+    // The trailing slash is stripped here rather than at each place the URL
+    // is used: a path is appended to it ("/pricing"), and a base that already
+    // ends in a slash produces "//pricing" — a different path to the browser,
+    // and a dead end for a customer who has just paid.
+    url: (process.env.NEXTAUTH_URL || "http://localhost:3000").replace(/\/+$/, ""),
   },
   stripe: {
     publishableKey: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,

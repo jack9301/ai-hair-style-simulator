@@ -16,10 +16,12 @@
 
 const STUB = new URL("./prisma-stub.mjs", import.meta.url).href;
 const USER_STUB = new URL("./require-user-stub.mjs", import.meta.url).href;
-const PROVIDER_STUB = new URL("./minimax-stub.mjs", import.meta.url).href;
+const MINIMAX_STUB = new URL("./minimax-stub.mjs", import.meta.url).href;
+const STRIPE_STUB = new URL("./stripe-stub.mjs", import.meta.url).href;
 const REAL = /\/src\/lib\/prisma\.js$/;
 const REAL_USER = /\/src\/lib\/require-user\.js$/;
-const REAL_PROVIDER = /\/src\/lib\/ai\/providers\/minimax\.js$/;
+const REAL_MINIMAX = /\/src\/lib\/ai\/providers\/minimax\.js$/;
+const REAL_STRIPE = /\/src\/lib\/stripe\.js$/;
 
 function stubbed(resolved) {
   const url = decodeURIComponent(resolved.url);
@@ -29,8 +31,11 @@ function stubbed(resolved) {
   if (REAL_USER.test(url)) {
     return { url: USER_STUB, shortCircuit: true };
   }
-  if (REAL_PROVIDER.test(url)) {
-    return { url: PROVIDER_STUB, shortCircuit: true };
+  if (REAL_MINIMAX.test(url)) {
+    return { url: MINIMAX_STUB, shortCircuit: true };
+  }
+  if (REAL_STRIPE.test(url)) {
+    return { url: STRIPE_STUB, shortCircuit: true };
   }
   return resolved;
 }

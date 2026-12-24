@@ -73,18 +73,51 @@ Re-run `npx prisma db push` after every change to `prisma/schema.prisma` — inc
 
 ## 4. Configure Stripe
 
+### 4a. Test mode (to try it out)
+
 1. Go to https://dashboard.stripe.com/test/apikeys and copy the **Secret key** and the **Publishable key**.
 2. Go to **Developers → Webhooks → Add endpoint** and set the URL to:
    ```
    https://YOUR-DOMAIN/api/webhook/stripe
    ```
    (use `http://localhost:3000/api/webhook/stripe` for local testing, with the `stripe listen` CLI).
-3. Subscribe to these events:
+3. Subscribe to these events — and only these, because the app handles exactly these:
    - `checkout.session.completed`
-   - `customer.subscription.updated`
-   - `customer.subscription.deleted`
-   - `invoice.payment_succeeded`
+   - `checkout.session.async_payment_succeeded`
+   - `charge.refunded`
+   - `charge.dispute.created`
 4. Copy the endpoint's **Signing secret** into the `STRIPE_WEBHOOK_SECRET` env var.
+
+> ⚠️ The webhook is what grants the credits. A customer can pay and still get
+> nothing if the endpoint is missing, pointed at the wrong URL, or signed with
+> a different secret. `GET /api/billing/status` says whether the deployment
+> has the secret it needs.
+
+### 4b. Live mode (taking real money)
+
+Test mode charges nobody. To take real payments:
+
+1. In the Stripe dashboard, switch to **Live mode**, complete the business
+   details and the bank account if Stripe asks for them, then copy the live
+   **Secret key** (`sk_live_…`) into `STRIPE_SECRET_KEY` in `.env`.
+2. Register the live webhook endpoint and push the keys to Vercel:
+   ```
+   node scripts/setup-stripe-live.mjs --deploy-env
+   ```
+   The script registers `https://YOUR-DOMAIN/api/webhook/stripe` with the four
+   events above, writes the endpoint's signing secret into `.env`, and sets
+   the three Stripe variables on Vercel. It never prints a key.
+3. Redeploy — an environment change does nothing until the app is restarted:
+   ```
+   npx vercel --prod --yes
+   ```
+4. Buy one pack with a real card and check that it shows up in **Stripe →
+   Payments** and in the account's dashboard.
+
+> ⚠️ `sk_test_` and `sk_live_` are different accounts, and so are their
+> webhook endpoints. A live key pointed at the test endpoint's signing secret
+> means every live purchase is charged and never credited. The startup log
+> warns when a deployment is running on a test key in production.
 
 ---
 
@@ -126,6 +159,11 @@ Vercel gives you a domain like `ai-hair-style-simulator-rho.vercel.app` (or your
 2. Go back to **Stripe → Webhooks** and set the endpoint URL to
    `https://YOUR-DOMAIN/api/webhook/stripe`.
 3. In Vercel, update `NEXTAUTH_URL` to `https://YOUR-DOMAIN` and redeploy.
+
+> The webhook URL is the one path that must match exactly. The app also
+> serves `/api/billing/status`, which reports whether the deployment is in
+> live mode and whether the webhook is configured — worth opening once after
+> the deploy.
 
 ---
 

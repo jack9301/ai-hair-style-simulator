@@ -1,7 +1,7 @@
 "use client";
 
 import { useSession } from "next-auth/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Footer from "@/components/Footer";
 import { FaCheck, FaInfoCircle } from "react-icons/fa";
 import axios from "axios";
@@ -33,6 +33,45 @@ const PLANS = Object.values(config.stripe.plans).map((plan) => ({
 export default function Pricing() {
   const { data: session, status } = useSession();
   const [loadingPlan, setLoadingPlan] = useState(null);
+  const [billingMode, setBillingMode] = useState(null);
+
+  // Say something after the customer comes back from Stripe.
+  //
+  // The query string is read from `window` rather than with
+  // `useSearchParams`, which would need a Suspense boundary around this
+  // page and would make the whole pricing table client-rendered for one
+  // query parameter.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+
+    if (params.get("success") === "true") {
+      toast.success(
+        "Payment received. Your credits are being added to your account — they usually land within a few seconds."
+      );
+    } else if (params.get("canceled") === "true") {
+      toast("Checkout canceled. Nothing was charged.");
+    }
+  }, []);
+
+  // Whether this deployment is taking real money or running a rehearsal.
+  // It is asked of the server, because the page cannot tell the difference
+  // by looking at itself.
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch("/api/billing/status")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        if (!cancelled && body) setBillingMode(body.mode);
+      })
+      .catch(() => {
+        // Nothing to say — the page works without it.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleCheckout = async (planId) => {
     if (status !== "authenticated") {
@@ -70,6 +109,33 @@ export default function Pricing() {
           <p className="text-xs sm:text-sm text-secondary-text max-w-lg leading-relaxed">
             Purchase flexible credit packages to perform high-resolution predictions. Keep all profits — we handle AI infrastructure.
           </p>
+
+          {/* A test-mode checkout takes card details and moves no money. Saying
+              so is the difference between a customer who knows and a customer
+              who thinks they have paid. */}
+          {billingMode === "test" && (
+            <div className="max-w-lg rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-left">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                Test mode
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">
+                Payments on this deployment are running in Stripe&apos;s test
+                mode. No real money is charged and no card details are stored.
+              </p>
+            </div>
+          )}
+
+          {billingMode === "unset" && (
+            <div className="max-w-lg rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-left">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-red-400">
+                Payments unavailable
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-secondary-text">
+                This deployment is not set up to take payments yet. Please try
+                again later.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Pricing Cards Grid */}

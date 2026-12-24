@@ -12,6 +12,16 @@ export async function register() {
 
   // `secrets` (not `security`) because Next.js also builds an Edge variant of
   // this hook, and the Edge runtime cannot load `node:crypto`.
-  const { assertSecureServerConfig } = await import("./lib/secrets");
+  const { assertSecureServerConfig, reportStripeConfigProblems } = await import(
+    "./lib/secrets"
+  );
   assertSecureServerConfig();
+
+  // Payments are the one part of the site that can be silently wrong: a
+  // test key in production takes a customer's card details and moves no
+  // money, and nothing on the page looks broken. The warning goes to the
+  // server log, which is where the owner of the deployment will look.
+  for (const problem of reportStripeConfigProblems()) {
+    console.warn(`[stripe] ${problem}`);
+  }
 }

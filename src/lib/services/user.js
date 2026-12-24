@@ -67,10 +67,15 @@ async function reverseBalance(userId, signedAmount) {
  * @param {string} [change.reference]   the idempotency key
  * @param {number} [change.amountPaid]  cents, for purchases
  * @param {string} [change.currency]    for purchases
+ * @param {boolean} [change.allowNegative]
+ *        let the balance go below zero. Off by default: a debit that cannot
+ *        be paid for must not happen. A refund is the opposite case — the
+ *        money has gone back to Stripe, so the credits are gone whether or
+ *        not the customer has spent them since.
  */
 export async function applyCreditChange(
   userId,
-  { amount, type, note, reference, amountPaid, currency } = {}
+  { amount, type, note, reference, amountPaid, currency, allowNegative } = {}
 ) {
   const signed = Math.trunc(Number(amount) || 0);
   if (signed === 0) {
@@ -96,22 +101,32 @@ export async function applyCreditChange(
   if (signed < 0) {
     const magnitude = Math.abs(signed);
 
-    // The condition and the decrement have to be the same statement.
-    //
-    // The old code read the balance, compared it in JavaScript and then
-    // decremented it — so two generations started at the same time could
-    // both see enough credits and both take them, leaving the account in
-    // the negative. `Math.abs` matters here: `amount` is signed, so
-    // `credits: { gte: amount }` would compare the balance against a
-    // negative number, which is true of every account, and the guard would
-    // never fire.
-    const { count } = await prisma.user.updateMany({
-      where: { id: userId, credits: { gte: magnitude } },
-      data: { credits: { decrement: magnitude } },
-    });
+    if (allowNegative) {
+      // Taking credits back. The balance is allowed to go below zero,
+      // because the money has already gone back to Stripe and pretending
+      // otherwise would be free credits for the customer.
+      await prisma.user.update({
+        where: { id: userId },
+        data: { credits: { decrement: magnitude } },
+      });
+    } else {
+      // The condition and the decrement have to be the same statement.
+      //
+      // The old code read the balance, compared it in JavaScript and then
+      // decremented it — so two generations started at the same time could
+      // both see enough credits and both take them, leaving the account in
+      // the negative. `Math.abs` matters here: `amount` is signed, so
+      // `credits: { gte: amount }` would compare the balance against a
+      // negative number, which is true of every account, and the guard would
+      // never fire.
+      const { count } = await prisma.user.updateMany({
+        where: { id: userId, credits: { gte: magnitude } },
+        data: { credits: { decrement: magnitude } },
+      });
 
-    if (count === 0) {
-      throw new InsufficientCreditsError();
+      if (count === 0) {
+        throw new InsufficientCreditsError();
+      }
     }
   } else {
     await prisma.user.update({

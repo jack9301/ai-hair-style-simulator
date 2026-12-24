@@ -1,0 +1,15 @@
+# What the Vercel deployment must not receive.
+#
+# `.gitignore` already covers most of this, but a deployment is a copy of
+# this directory sent to another company — and it is worth being explicit
+# about the two things in here that must never travel.
+
+# The owner's running brief. It holds a live database password and has no
+# business in a deployment.
+ask-ai-hairstyle.txt
+
+# Secrets come from the project's environment settings on Vercel, never from
+# the files on this machine.
+.env
+.env.*
+!.env.example

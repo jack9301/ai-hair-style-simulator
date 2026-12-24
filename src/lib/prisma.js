@@ -105,6 +105,10 @@ const REQUIRED_USER_COLUMNS = [
   "preferredStyle",
   "preferredColor",
   "passwordChangedAt",
+  // A purchase writes the Stripe customer onto the user row. A database
+  // without this column fails the *purchase*, not the sign-in, which makes
+  // it far harder to trace back to its cause.
+  "stripeCustomerId",
 ];
 
 /**
